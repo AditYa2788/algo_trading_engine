@@ -4,6 +4,7 @@ import type {
   CancelEvent,
   ConnectionStatus,
   DepthEvent,
+  FilledEvent,
   HistoryTradeEntry,
   MarketEvent,
   TradeEvent,
@@ -27,6 +28,7 @@ export interface MarketState {
   lastTrade:     TradeEvent | null;
   depth:         DepthEvent | null;
   lastCanceled:  CancelEvent | null;
+  lastFilled:    FilledEvent | null;
   historyTrades: HistoryTradeEntry[] | null;
   error:         string | null;
   testMode:      boolean;
@@ -75,8 +77,11 @@ function startLiveMode(set: SetMarket): () => void {
           wsLog.debug(`msg #${msgCount} DEPTH`, `bids=${payload.bids.length}`, `asks=${payload.asks.length}`);
           set({ depth: payload });
         } else if (payload.event === 'CANCELED') {
-          wsLog.debug(`msg #${msgCount} CANCELED`, payload.order_id);
+          wsLog.info(`msg #${msgCount} CANCELED order=${payload.order_id}`);
           set({ lastCanceled: payload });
+        } else if (payload.event === 'FILLED') {
+          wsLog.info(`msg #${msgCount} FILLED  order=${payload.order_id}`);
+          set({ lastFilled: payload });
         } else if (payload.event === 'HISTORY') {
           wsLog.info(`Received HISTORY frame: ${payload.trades.length} trades`);
           set({ historyTrades: payload.trades });
@@ -172,6 +177,7 @@ export const useMarketStore = create<MarketState>()(
     lastTrade:     null,
     depth:         null,
     lastCanceled:  null,
+    lastFilled:    null,
     historyTrades: null,
     error:         null,
     testMode:      isTestMode(),

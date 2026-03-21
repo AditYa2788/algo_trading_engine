@@ -51,6 +51,13 @@ class OrderBook:
         # Broadcast the new state of the order book to the frontend
         self.broadcast_depth()
 
+    def _publish_filled(self, order_id):
+        """Notify all WebSocket clients that an order has been completely filled."""
+        if not order_id:
+            return
+        self.redis.publish(REDIS_PUBSUB_CHANNEL, json.dumps({"event": "FILLED", "order_id": order_id}))
+        logging.info(f">>> ORDER FILLED: {order_id} <<<")
+
     def cancel_order(self, order_id):
         """O(1) Lazy Deletion."""
         if order_id in self.order_map:
@@ -104,6 +111,7 @@ class OrderBook:
                     ask_id = completed_ask.get('order_id')
                     if ask_id and ask_id in self.order_map:
                         del self.order_map[ask_id]
+                    self._publish_filled(ask_id)  # maker fully consumed
 
             # Restore skipped orders at front of queue preserving time priority
             for o in reversed(stp_skipped):
@@ -112,7 +120,16 @@ class OrderBook:
             if not ask_queue:
                 del self.asks[ask_price]
 
-        # FIX 2: Only add to the book if it's a Limit Order
+        # Notify taker: fully filled, or market order whose remainder was dropped
+        taker_filled = buy_order['qty'] - remaining_qty
+        if taker_filled > 0:
+            if remaining_qty == 0:
+                self._publish_filled(buy_order.get('order_id'))
+            elif order_type == "MARKET":
+                # Partial fill — remainder silently dropped; still mark as done
+                self._publish_filled(buy_order.get('order_id'))
+
+        # Only add to the book if it's a Limit Order with remaining qty
         if remaining_qty > 0:
             if order_type == "LIMIT":
                 buy_order['qty'] = remaining_qty
@@ -164,6 +181,7 @@ class OrderBook:
                     bid_id = completed_bid.get('order_id')
                     if bid_id and bid_id in self.order_map:
                         del self.order_map[bid_id]
+                    self._publish_filled(bid_id)  # maker fully consumed
 
             # Restore skipped orders at front of queue preserving time priority
             for o in reversed(stp_skipped):
@@ -172,7 +190,15 @@ class OrderBook:
             if not bid_queue:
                 del self.bids[bid_price]
 
-        # FIX 2: Only add to the book if it's a Limit Order
+        # Notify taker: fully filled, or market order whose remainder was dropped
+        taker_filled = sell_order['qty'] - remaining_qty
+        if taker_filled > 0:
+            if remaining_qty == 0:
+                self._publish_filled(sell_order.get('order_id'))
+            elif order_type == "MARKET":
+                self._publish_filled(sell_order.get('order_id'))
+
+        # Only add to the book if it's a Limit Order with remaining qty
         if remaining_qty > 0:
             if order_type == "LIMIT":
                 sell_order['qty'] = remaining_qty

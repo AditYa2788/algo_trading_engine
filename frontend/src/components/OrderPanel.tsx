@@ -9,6 +9,7 @@ import { theme } from '../theme';
 const STATUS_COLOR: Record<OrderStatus, string> = {
   pending:  theme.status.connecting,
   active:   theme.status.connected,
+  filled:   theme.accent,
   canceled: theme.text.muted,
   error:    theme.status.disconnected,
 };
@@ -38,6 +39,7 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
   });
   const sideColor = order.side === 'BUY' ? theme.chart.bull : theme.chart.bear;
   const canCancel = order.status === 'active' || order.status === 'pending';
+  // filled and canceled orders are terminal — no cancel button
 
   return (
     <div

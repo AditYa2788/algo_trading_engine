@@ -27,6 +27,12 @@ export interface HistoryEvent {
   trades: HistoryTradeEntry[];
 }
 
-export type MarketEvent = TradeEvent | DepthEvent | CancelEvent | HistoryEvent;
+/** Emitted by the engine when an order is completely consumed by matching. */
+export interface FilledEvent {
+  event: 'FILLED';
+  order_id: string;
+}
+
+export type MarketEvent = TradeEvent | DepthEvent | CancelEvent | HistoryEvent | FilledEvent;
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';

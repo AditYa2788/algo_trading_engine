@@ -48,6 +48,7 @@ function makeLogger(namespace: string, color: string): Logger {
 
 // One logger per domain — import only what you need
 export const wsLog     = makeLogger('WebSocket', '#58a6ff');  // blue
+export const orderLog  = makeLogger('Order',     '#f0883e');  // orange
 export const candleLog = makeLogger('Candle',    '#d29922');  // amber
 export const chartLog  = makeLogger('Chart',     '#26a69a');  // teal
 export const testLog   = makeLogger('TestMode',  '#bc8cff');  // purple

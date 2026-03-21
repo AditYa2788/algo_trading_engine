@@ -11,6 +11,7 @@ import type {
   CancelEvent,
   ConnectionStatus,
   DepthEvent,
+  HistoryTradeEntry,
   MarketEvent,
   TradeEvent,
 } from '../types/market';
@@ -42,6 +43,8 @@ interface MarketContextValue {
   lastTrade: TradeEvent | null;
   depth: DepthEvent | null;
   lastCanceled: CancelEvent | null;
+  /** Raw trades from the initial HISTORY frame, oldest → newest. Null until received. */
+  historyTrades: HistoryTradeEntry[] | null;
   error: string | null;
   testMode: boolean;
 }
@@ -86,7 +89,7 @@ function TestMarketProvider({ children }: { children: ReactNode }) {
 
   return (
     <MarketContext.Provider
-      value={{ status: 'connected', lastTrade, depth: null, lastCanceled: null, error: null, testMode: true }}
+      value={{ status: 'connected', lastTrade, depth: null, lastCanceled: null, historyTrades: null, error: null, testMode: true }}
     >
       {children}
     </MarketContext.Provider>
@@ -102,6 +105,7 @@ function LiveMarketProvider({ children }: { children: ReactNode }) {
   const [lastTrade, setLastTrade] = useState<TradeEvent | null>(null);
   const [depth, setDepth] = useState<DepthEvent | null>(null);
   const [lastCanceled, setLastCanceled] = useState<CancelEvent | null>(null);
+  const [historyTrades, setHistoryTrades] = useState<HistoryTradeEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const wsRef         = useRef<WebSocket | null>(null);
@@ -153,6 +157,9 @@ function LiveMarketProvider({ children }: { children: ReactNode }) {
         } else if (payload.event === 'CANCELED') {
           wsLog.debug(`msg #${msgCountRef.current} CANCELED`, payload.order_id);
           setLastCanceled(payload);
+        } else if (payload.event === 'HISTORY') {
+          wsLog.info(`Received HISTORY frame: ${payload.trades.length} trades`);
+          setHistoryTrades(payload.trades);
         } else {
           wsLog.warn(`msg #${msgCountRef.current} unknown event`, ev.data);
         }
@@ -208,7 +215,7 @@ function LiveMarketProvider({ children }: { children: ReactNode }) {
   }, [connect]);
 
   return (
-    <MarketContext.Provider value={{ status, lastTrade, depth, lastCanceled, error, testMode: false }}>
+    <MarketContext.Provider value={{ status, lastTrade, depth, lastCanceled, historyTrades, error, testMode: false }}>
       {children}
     </MarketContext.Provider>
   );

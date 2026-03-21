@@ -15,6 +15,18 @@ export interface CancelEvent {
   order_id: string;
 }
 
-export type MarketEvent = TradeEvent | DepthEvent | CancelEvent;
+/** One raw trade entry inside a HISTORY frame (oldest → newest). */
+export interface HistoryTradeEntry {
+  price: number;
+  volume: number;
+  ts: number; // Unix timestamp (seconds, float)
+}
+
+export interface HistoryEvent {
+  event: 'HISTORY';
+  trades: HistoryTradeEntry[];
+}
+
+export type MarketEvent = TradeEvent | DepthEvent | CancelEvent | HistoryEvent;
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';

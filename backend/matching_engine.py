@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 import redis
 from collections import deque
 
@@ -148,9 +149,16 @@ class OrderBook:
                 logging.info(f"Market Sell partially filled. Remaining {remaining_qty} canceled.")
 
     def execute_trade(self, price, qty):
+        ts = time.time()
         trade_event = {"event": "TRADE", "price": price, "volume": qty}
         logging.info(f">>> TRADE EXECUTED: {qty} @ ${price} <<<")
+
+        # Broadcast live to all connected WebSocket clients
         self.redis.publish('market_updates', json.dumps(trade_event))
+
+        # Persist to capped history list (newest first, max 2000 entries ~2-3 min)
+        self.redis.lpush('trade_history', json.dumps({"price": price, "volume": qty, "ts": ts}))
+        self.redis.ltrim('trade_history', 0, 1999)
 
     def broadcast_depth(self):
         """FIX 3: Aggregates the top 10 levels and broadcasts them for the UI."""

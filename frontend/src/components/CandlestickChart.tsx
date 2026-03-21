@@ -9,7 +9,7 @@ import {
   type CandlestickData,
 } from 'lightweight-charts';
 import { theme } from '../theme';
-import { useMarket } from '../context/MarketContext';
+import { useMarketStore } from '../store/marketStore';
 import { useCandleAggregator } from '../hooks/useCandleAggregator';
 import { chartLog } from '../utils/logger';
 import type { HistoryTradeEntry } from '../types/market';
@@ -57,7 +57,9 @@ function NoDataOverlay() {
 }
 
 export function CandlestickChart() {
-  const { lastTrade, historyTrades } = useMarket();
+  // Selective subscriptions — only re-renders when these two slices change
+  const lastTrade     = useMarketStore((s) => s.lastTrade);
+  const historyTrades = useMarketStore((s) => s.historyTrades);
   const [intervalSec, setIntervalSec] = useState<1 | 5>(1);
   const [totalTrades, setTotalTrades] = useState(0);
   const candle = useCandleAggregator(lastTrade, intervalSec);

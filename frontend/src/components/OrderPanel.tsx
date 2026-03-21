@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useOrders } from '../context/OrderContext';
-import type { OrderSide, OrderType, MyOrder, OrderStatus } from '../context/OrderContext';
-import { useMarket } from '../context/MarketContext';
+import { useOrderStore } from '../store/orderStore';
+import type { OrderSide, OrderType, MyOrder, OrderStatus } from '../store/orderStore';
+import { useMarketStore } from '../store/marketStore';
 import { theme } from '../theme';
 
 // ── Status badge ─────────────────────────────────────────────────────────────
@@ -78,8 +78,13 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
 // ── Order form ────────────────────────────────────────────────────────────────
 
 export function OrderPanel() {
-  const { orders, placing, placeError, placeOrder, cancelOrder } = useOrders();
-  const { lastTrade } = useMarket();
+  // Selective subscriptions — each field re-renders only its own consumer
+  const orders     = useOrderStore((s) => s.orders);
+  const placing    = useOrderStore((s) => s.placing);
+  const placeError = useOrderStore((s) => s.placeError);
+  const placeOrder  = useOrderStore((s) => s.placeOrder);
+  const cancelOrder = useOrderStore((s) => s.cancelOrder);
+  const lastTrade   = useMarketStore((s) => s.lastTrade);
 
   const [side,      setSide]      = useState<OrderSide>('BUY');
   const [orderType, setOrderType] = useState<OrderType>('LIMIT');

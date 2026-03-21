@@ -1,5 +1,5 @@
-import { MarketProvider, useMarket } from './context/MarketContext';
-import { OrderProvider } from './context/OrderContext';
+import { useEffect } from 'react';
+import { useMarketStore } from './store/marketStore';
 import { CandlestickChart } from './components/CandlestickChart';
 import { OrderBook } from './components/OrderBook';
 import { OrderPanel } from './components/OrderPanel';
@@ -41,7 +41,11 @@ function StatusDot({ status }: { status: ConnectionStatus }) {
 }
 
 function TopBar() {
-  const { status, lastTrade, error, testMode } = useMarket();
+  // Selective subscriptions — each re-renders only when its own slice changes
+  const status    = useMarketStore((s) => s.status);
+  const lastTrade = useMarketStore((s) => s.lastTrade);
+  const error     = useMarketStore((s) => s.error);
+  const testMode  = useMarketStore((s) => s.testMode);
 
   return (
     <header
@@ -121,7 +125,7 @@ function TradingTerminal() {
         className="flex gap-2 p-2"
         style={{ height: 'calc(100vh - 40px)' }}
       >
-        {/* ── Left: chart (narrower) ── */}
+        {/* ── Left: chart ── */}
         <div
           className="rounded-lg overflow-hidden border"
           style={{ borderColor: theme.border, flex: '3 1 0', minWidth: 0 }}
@@ -134,7 +138,6 @@ function TradingTerminal() {
           className="flex flex-col gap-2 shrink-0"
           style={{ width: '340px' }}
         >
-          {/* Top-right: market order book */}
           <div
             className="rounded-lg overflow-hidden border"
             style={{ borderColor: theme.border, flex: '1 1 0', minHeight: 0 }}
@@ -142,7 +145,6 @@ function TradingTerminal() {
             <OrderBook />
           </div>
 
-          {/* Bottom-right: place order + my orders */}
           <div
             className="rounded-lg overflow-hidden border"
             style={{ borderColor: theme.border, flex: '1.4 1 0', minHeight: 0 }}
@@ -150,18 +152,20 @@ function TradingTerminal() {
             <OrderPanel />
           </div>
         </div>
-
       </main>
     </div>
   );
 }
 
 export default function App() {
-  return (
-    <MarketProvider>
-      <OrderProvider>
-        <TradingTerminal />
-      </OrderProvider>
-    </MarketProvider>
-  );
+  // Initialise the WebSocket (or test-mode ticker) once on mount.
+  // No Provider wrappers needed — Zustand stores are module-level singletons.
+  const connect = useMarketStore((s) => s.connect);
+
+  useEffect(() => {
+    const disconnect = connect();
+    return disconnect;
+  }, [connect]);
+
+  return <TradingTerminal />;
 }

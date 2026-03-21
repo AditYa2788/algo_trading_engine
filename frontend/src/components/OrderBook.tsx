@@ -1,4 +1,4 @@
-import { useMarket } from '../context/MarketContext';
+import { useMarketStore } from '../store/marketStore';
 import { theme } from '../theme';
 
 const MAX_LEVELS = 10;
@@ -44,7 +44,9 @@ function Row({
 }
 
 export function OrderBook() {
-  const { depth, lastTrade } = useMarket();
+  // Selective subscriptions — only re-renders when depth or lastTrade change
+  const depth     = useMarketStore((s) => s.depth);
+  const lastTrade = useMarketStore((s) => s.lastTrade);
 
   const asks = depth
     ? [...depth.asks].sort((a, b) => a[0] - b[0]).slice(0, MAX_LEVELS)

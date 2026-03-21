@@ -1,0 +1,189 @@
+import json
+import logging
+import redis
+from collections import deque
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | ENGINE | %(message)s")
+
+class OrderBook:
+    def __init__(self):
+        self.bids = {}  
+        self.asks = {}  
+        self.order_map = {}  
+        
+        self.redis = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
+
+    def process_order(self, message):
+        """Routes the incoming message."""
+        action = message.get("action", "PLACE")
+        
+        if action == "PLACE":
+            self.place_order(message)
+        elif action == "CANCEL":
+            self.cancel_order(message.get("order_id"))
+            self.broadcast_depth() # Update depth chart after cancellation
+
+    def place_order(self, order):
+        side = order.get("side")
+        order_id = order.get("order_id")
+        order_type = order.get("type", "LIMIT") # LIMIT or MARKET
+        
+        self.order_map[order_id] = order
+        
+        if side == "BUY":
+            self.match_buy(order, order_type)
+        elif side == "SELL":
+            self.match_sell(order, order_type)
+            
+        # Broadcast the new state of the order book to the frontend
+        self.broadcast_depth()
+
+    def cancel_order(self, order_id):
+        """O(1) Lazy Deletion."""
+        if order_id in self.order_map:
+            self.order_map[order_id]['status'] = "CANCELED"
+            del self.order_map[order_id]
+            logging.info(f"Order {order_id} flagged as CANCELED.")
+            self.redis.publish('market_updates', json.dumps({"event": "CANCELED", "order_id": order_id}))
+        else:
+            logging.warning(f"Cancel failed: Order {order_id} not found or already executed.")
+
+    def match_buy(self, buy_order, order_type):
+        remaining_qty = buy_order['qty']
+        # Market orders have infinite willingness to pay
+        buy_price = buy_order.get('price', float('inf')) if order_type == "MARKET" else buy_order['price']
+
+        available_ask_prices = sorted(self.asks.keys())
+
+        for ask_price in available_ask_prices:
+            # For Limit orders, stop if the ask is too expensive
+            if order_type == "LIMIT" and ask_price > buy_price:
+                break 
+            if remaining_qty <= 0:
+                break
+
+            ask_queue = self.asks[ask_price]
+            
+            while ask_queue and remaining_qty > 0:
+                oldest_ask = ask_queue[0]
+                
+                if oldest_ask.get('status') == "CANCELED":
+                    ask_queue.popleft() 
+                    continue 
+
+                trade_qty = min(remaining_qty, oldest_ask['qty'])
+                
+                # FIX 1: Execute at the Maker's price (ask_price), not the Taker's
+                self.execute_trade(ask_price, trade_qty)
+                
+                remaining_qty -= trade_qty
+                oldest_ask['qty'] -= trade_qty
+                
+                if oldest_ask['qty'] == 0:
+                    completed_ask = ask_queue.popleft()
+                    ask_id = completed_ask.get('order_id')
+                    if ask_id and ask_id in self.order_map:
+                        del self.order_map[ask_id]
+            
+            if not ask_queue:
+                del self.asks[ask_price]
+
+        # FIX 2: Only add to the book if it's a Limit Order
+        if remaining_qty > 0:
+            if order_type == "LIMIT":
+                buy_order['qty'] = remaining_qty
+                if buy_price not in self.bids:
+                    self.bids[buy_price] = deque()
+                self.bids[buy_price].append(buy_order)
+            else:
+                logging.info(f"Market Buy partially filled. Remaining {remaining_qty} canceled.")
+
+    def match_sell(self, sell_order, order_type):
+        remaining_qty = sell_order['qty']
+        # Market orders have zero minimum price
+        sell_price = sell_order.get('price', 0.0) if order_type == "MARKET" else sell_order['price']
+
+        available_bid_prices = sorted(self.bids.keys(), reverse=True)
+
+        for bid_price in available_bid_prices:
+            if order_type == "LIMIT" and bid_price < sell_price:
+                break
+            if remaining_qty <= 0:
+                break
+
+            bid_queue = self.bids[bid_price]
+
+            while bid_queue and remaining_qty > 0:
+                oldest_bid = bid_queue[0]
+
+                if oldest_bid.get('status') == "CANCELED":
+                    bid_queue.popleft()
+                    continue
+
+                trade_qty = min(remaining_qty, oldest_bid['qty'])
+
+                # FIX 1: Execute at the Maker's price (bid_price)
+                self.execute_trade(bid_price, trade_qty)
+
+                remaining_qty -= trade_qty
+                oldest_bid['qty'] -= trade_qty
+
+                if oldest_bid['qty'] == 0:
+                    completed_bid = bid_queue.popleft()
+                    bid_id = completed_bid.get('order_id')
+                    if bid_id and bid_id in self.order_map:
+                        del self.order_map[bid_id]
+
+            if not bid_queue:
+                del self.bids[bid_price]
+
+        # FIX 2: Only add to the book if it's a Limit Order
+        if remaining_qty > 0:
+            if order_type == "LIMIT":
+                sell_order['qty'] = remaining_qty
+                if sell_price not in self.asks:
+                    self.asks[sell_price] = deque()
+                self.asks[sell_price].append(sell_order)
+            else:
+                logging.info(f"Market Sell partially filled. Remaining {remaining_qty} canceled.")
+
+    def execute_trade(self, price, qty):
+        trade_event = {"event": "TRADE", "price": price, "volume": qty}
+        logging.info(f">>> TRADE EXECUTED: {qty} @ ${price} <<<")
+        self.redis.publish('market_updates', json.dumps(trade_event))
+
+    def broadcast_depth(self):
+        """FIX 3: Aggregates the top 10 levels and broadcasts them for the UI."""
+        bids_depth = []
+        # Get top 10 highest bids
+        for price in sorted(self.bids.keys(), reverse=True)[:10]:
+            total_qty = sum(order['qty'] for order in self.bids[price] if order.get('status') != "CANCELED")
+            if total_qty > 0:
+                bids_depth.append([price, total_qty])
+
+        asks_depth = []
+        # Get top 10 lowest asks
+        for price in sorted(self.asks.keys())[:10]:
+            total_qty = sum(order['qty'] for order in self.asks[price] if order.get('status') != "CANCELED")
+            if total_qty > 0:
+                asks_depth.append([price, total_qty])
+
+        depth_event = {
+            "event": "DEPTH",
+            "bids": bids_depth,
+            "asks": asks_depth
+        }
+        self.redis.publish('market_updates', json.dumps(depth_event))
+
+    def run(self):
+        logging.info("Matching Engine running. Awaiting strictly prioritized orders...")
+        try:
+            while True:
+                queue_name, message_json = self.redis.blpop('incoming_orders')
+                self.process_order(json.loads(message_json))
+        except KeyboardInterrupt:
+            logging.info("Matching Engine stopped manually.")
+
+if __name__ == "__main__":
+    engine = OrderBook()
+    engine.run()

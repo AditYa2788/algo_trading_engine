@@ -2,3 +2,6 @@ venv
 comments
 
 __pycache__
+
+
+.env

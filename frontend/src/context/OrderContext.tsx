@@ -10,6 +10,7 @@ import type { ReactNode } from 'react';
 import { useMarket } from './MarketContext';
 
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8080';
+const SYMBOL  = import.meta.env.VITE_SYMBOL  ?? 'SYNTH';
 
 // Stable user id for this session — replaced by real auth later
 const USER_ID = (() => {
@@ -81,7 +82,7 @@ export function OrderProvider({ children }: { children: ReactNode }) {
 
     const body = {
       user_id: USER_ID,
-      symbol:  'SYNTH',
+      symbol:  SYMBOL,
       side:    params.side,
       type:    params.type,
       qty:     params.qty,

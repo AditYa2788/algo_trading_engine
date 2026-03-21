@@ -1,3 +1,4 @@
+import os
 import uuid
 import numpy as np
 import time
@@ -5,6 +6,19 @@ import logging
 import random
 import redis
 import json
+from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).parent / '.env')
+
+REDIS_HOST           = os.getenv('REDIS_HOST', 'localhost')
+REDIS_PORT           = int(os.getenv('REDIS_PORT', '6379'))
+REDIS_DB             = int(os.getenv('REDIS_DB', '0'))
+DEFAULT_SYMBOL       = os.getenv('DEFAULT_SYMBOL', 'SYNTH')
+MARKET_INITIAL_PRICE = float(os.getenv('MARKET_INITIAL_PRICE', '150.0'))
+MARKET_MU            = float(os.getenv('MARKET_MU', '0.00005'))
+MARKET_SIGMA         = float(os.getenv('MARKET_SIGMA', '0.0015'))
+MARKET_TICK_S        = float(os.getenv('MARKET_TICK_S', '0.1'))
 
 # Configure standard logging
 logging.basicConfig(
@@ -20,10 +34,8 @@ class SyntheticMarketGenerator:
         self.mu = mu
         self.sigma = sigma
         
-        # 1. Initialize Redis Connection
         try:
-            # decode_responses=True ensures we get strings back instead of bytes
-            self.redis_client = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
+            self.redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
             self.redis_client.ping()
             logging.info("Successfully connected to local Redis server.")
         except redis.ConnectionError:
@@ -89,11 +101,11 @@ class SyntheticMarketGenerator:
                     else:
                         logging.warning(f"[ASK PUSHED] -> {order['qty']} @ ${order['price']:.2f}")
                 
-                time.sleep(0.1)
+                time.sleep(MARKET_TICK_S)
                 
         except KeyboardInterrupt:
             logging.info("Market Generator stopped manually.")
 
 if __name__ == "__main__":
-    generator = SyntheticMarketGenerator("SYNTH", 150.0, 0.00005, 0.0015)
+    generator = SyntheticMarketGenerator(DEFAULT_SYMBOL, MARKET_INITIAL_PRICE, MARKET_MU, MARKET_SIGMA)
     generator.run()

@@ -1,12 +1,23 @@
+import os
 import time
 import uuid
 import json
 import logging
+from pathlib import Path
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 from typing import Optional
 import redis.asyncio as redis
+
+load_dotenv(Path(__file__).parent / '.env')
+
+REDIS_HOST        = os.getenv('REDIS_HOST', 'localhost')
+REDIS_PORT        = int(os.getenv('REDIS_PORT', '6379'))
+REDIS_DB          = int(os.getenv('REDIS_DB', '0'))
+GATEWAY_PORT      = int(os.getenv('GATEWAY_PORT', '8080'))
+DEFAULT_SYMBOL    = os.getenv('DEFAULT_SYMBOL', 'SYNTH')
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | GATEWAY | %(message)s")
 
@@ -18,13 +29,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-redis_client = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
+redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
 
 # --- ROBUST PYDANTIC VALIDATION ---
 
 class OrderRequest(BaseModel):
     user_id: str = Field(..., min_length=1, description="ID of the user or bot placing the order")
-    symbol: str = Field(default="SYNTH", min_length=1, max_length=10)
+    symbol: str = Field(default=DEFAULT_SYMBOL, min_length=1, max_length=10)
     side: str = Field(..., pattern="^(BUY|SELL)$", description="Must be exactly BUY or SELL")
     type: str = Field(default="LIMIT", pattern="^(LIMIT|MARKET)$", description="Order type")
     
@@ -108,4 +119,4 @@ async def cancel_order(order_id: str):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    uvicorn.run(app, host="0.0.0.0", port=GATEWAY_PORT)

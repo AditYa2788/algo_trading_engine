@@ -1,15 +1,27 @@
+import os
 import asyncio
 import json
 import logging
+from pathlib import Path
+from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 import redis.asyncio as redis
+
+load_dotenv(Path(__file__).parent / '.env')
+
+REDIS_HOST          = os.getenv('REDIS_HOST', 'localhost')
+REDIS_PORT          = int(os.getenv('REDIS_PORT', '6379'))
+REDIS_DB            = int(os.getenv('REDIS_DB', '0'))
+BROADCASTER_PORT    = int(os.getenv('BROADCASTER_PORT', '8000'))
+REDIS_PUBSUB_CHANNEL = os.getenv('REDIS_PUBSUB_CHANNEL', 'market_updates')
+WS_HISTORY_LIMIT    = int(os.getenv('WS_HISTORY_LIMIT', '1000'))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | BROADCASTER | %(message)s")
 
 app = FastAPI()
 
 # Shared async Redis client used by both the listener and the endpoint handler
-redis_client = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
+redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
 
 
 class ConnectionManager:
@@ -41,8 +53,8 @@ async def redis_listener():
     """Polls Redis Pub/Sub and broadcasts each message to all live clients."""
     try:
         pubsub = redis_client.pubsub()
-        await pubsub.subscribe('market_updates')
-        logging.info("Subscribed to Redis 'market_updates' channel.")
+        await pubsub.subscribe(REDIS_PUBSUB_CHANNEL)
+        logging.info(f"Subscribed to Redis '{REDIS_PUBSUB_CHANNEL}' channel.")
 
         while True:
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
@@ -68,7 +80,7 @@ async def websocket_endpoint(websocket: WebSocket):
     # This guarantees no live message can arrive while we're sending history,
     # eliminating the race condition entirely.
     try:
-        raw = await redis_client.lrange('trade_history', 0, 999)
+        raw = await redis_client.lrange('trade_history', 0, WS_HISTORY_LIMIT - 1)
         if raw:
             # lpush stores newest-first; reverse so the client gets oldest-first
             trades = [json.loads(t) for t in reversed(raw)]
@@ -92,4 +104,4 @@ async def websocket_endpoint(websocket: WebSocket):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=BROADCASTER_PORT)

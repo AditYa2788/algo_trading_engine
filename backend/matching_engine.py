@@ -1,8 +1,20 @@
+import os
 import json
 import logging
 import time
 import redis
 from collections import deque
+from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).parent / '.env')
+
+REDIS_HOST           = os.getenv('REDIS_HOST', 'localhost')
+REDIS_PORT           = int(os.getenv('REDIS_PORT', '6379'))
+REDIS_DB             = int(os.getenv('REDIS_DB', '0'))
+REDIS_PUBSUB_CHANNEL = os.getenv('REDIS_PUBSUB_CHANNEL', 'market_updates')
+TRADE_HISTORY_CAP    = int(os.getenv('TRADE_HISTORY_CAP', '2000'))
+ORDER_BOOK_DEPTH     = int(os.getenv('ORDER_BOOK_DEPTH', '10'))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | ENGINE | %(message)s")
 
@@ -12,7 +24,7 @@ class OrderBook:
         self.asks = {}  
         self.order_map = {}  
         
-        self.redis = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
+        self.redis = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
 
     def process_order(self, message):
         """Routes the incoming message."""
@@ -45,7 +57,7 @@ class OrderBook:
             self.order_map[order_id]['status'] = "CANCELED"
             del self.order_map[order_id]
             logging.info(f"Order {order_id} flagged as CANCELED.")
-            self.redis.publish('market_updates', json.dumps({"event": "CANCELED", "order_id": order_id}))
+            self.redis.publish(REDIS_PUBSUB_CHANNEL, json.dumps({"event": "CANCELED", "order_id": order_id}))
         else:
             logging.warning(f"Cancel failed: Order {order_id} not found or already executed.")
 
@@ -154,24 +166,22 @@ class OrderBook:
         logging.info(f">>> TRADE EXECUTED: {qty} @ ${price} <<<")
 
         # Broadcast live to all connected WebSocket clients
-        self.redis.publish('market_updates', json.dumps(trade_event))
+        self.redis.publish(REDIS_PUBSUB_CHANNEL, json.dumps(trade_event))
 
-        # Persist to capped history list (newest first, max 2000 entries ~2-3 min)
+        # Persist to capped history list (newest first)
         self.redis.lpush('trade_history', json.dumps({"price": price, "volume": qty, "ts": ts}))
-        self.redis.ltrim('trade_history', 0, 1999)
+        self.redis.ltrim('trade_history', 0, TRADE_HISTORY_CAP - 1)
 
     def broadcast_depth(self):
         """FIX 3: Aggregates the top 10 levels and broadcasts them for the UI."""
         bids_depth = []
-        # Get top 10 highest bids
-        for price in sorted(self.bids.keys(), reverse=True)[:10]:
+        for price in sorted(self.bids.keys(), reverse=True)[:ORDER_BOOK_DEPTH]:
             total_qty = sum(order['qty'] for order in self.bids[price] if order.get('status') != "CANCELED")
             if total_qty > 0:
                 bids_depth.append([price, total_qty])
 
         asks_depth = []
-        # Get top 10 lowest asks
-        for price in sorted(self.asks.keys())[:10]:
+        for price in sorted(self.asks.keys())[:ORDER_BOOK_DEPTH]:
             total_qty = sum(order['qty'] for order in self.asks[price] if order.get('status') != "CANCELED")
             if total_qty > 0:
                 asks_depth.append([price, total_qty])
@@ -181,7 +191,7 @@ class OrderBook:
             "bids": bids_depth,
             "asks": asks_depth
         }
-        self.redis.publish('market_updates', json.dumps(depth_event))
+        self.redis.publish(REDIS_PUBSUB_CHANNEL, json.dumps(depth_event))
 
     def run(self):
         logging.info("Matching Engine running. Awaiting strictly prioritized orders...")

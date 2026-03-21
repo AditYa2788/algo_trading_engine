@@ -1,0 +1,55 @@
+---
+description: Core architecture and critical implementation constraints for Project Synthetic-Bull
+alwaysApply: true
+---
+
+# Project Synthetic-Bull — Agent Context
+
+Four Python microservices communicate through Redis. A React/Zustand frontend renders the live
+terminal. Full docs in `AGENTS.md`, `backend/README.md`, `frontend/README.md`.
+
+## Architecture
+
+```
+Generator + Gateway → Redis List (incoming_orders) → Matching Engine
+                                                            │
+                                          Redis Pub/Sub (market_updates)
+                                                            │
+                                          WebSocket Broadcaster (:8000)
+                                                            │
+                                          React Terminal (:5173)
+```
+
+## Critical Constraints
+
+### Backend Python
+- Do NOT use `X | Y` union syntax in annotations — must support Python 3.9. Use `Optional[X]`
+  or no annotation.
+- Matching engine is single-threaded by design — do not add threads or asyncio to it.
+- Broadcaster uses `pubsub.get_message(timeout=1.0)` polling, NOT `async for pubsub.listen()`
+  (causes RuntimeError in redis.asyncio).
+
+### Frontend Zustand
+- `pendingFilledIds` and `userOrderIds` in `orderStore.ts` are module-level Sets, NOT state.
+  Never move them into Zustand state — synthetic fills fire ~80/sec and would cause constant
+  re-renders.
+- Each component must subscribe with narrow selectors: `useStore(s => s.field)` not `useStore()`.
+- Effect ordering in `CandlestickChart.tsx` matters: Effect 1 (seeds `allTradesRef`) MUST be
+  defined before Effect 3 (reads `allTradesRef`).
+- Always use `allTradesRef` (not `historyTrades`) as the source for candle re-aggregation.
+
+### Redis Keys
+- `incoming_orders` — List, RPUSH by producers, BLPOP by engine
+- `market_updates` — Pub/Sub channel, PUBLISH by engine, SUBSCRIBE by broadcaster
+- `trade_history` — List capped at 2000, LPUSH+LTRIM by engine, LRANGE by broadcaster on connect
+
+### WebSocket Events
+`HISTORY` | `TRADE` | `DEPTH` | `FILLED` | `CANCELED` — all carry `{ "event": "<TYPE>", ...fields }`
+
+## Key Files
+- `backend/matching_engine.py` — LOB, STP, `_publish_filled`, `execute_trade`
+- `backend/websocket_server.py` — `ConnectionManager`, `broadcast()` with asyncio.gather
+- `frontend/src/store/marketStore.ts` — WS lifecycle, all market data slices
+- `frontend/src/store/orderStore.ts` — orders, race condition fix, FILLED/CANCELED sync
+- `frontend/src/components/CandlestickChart.tsx` — allTradesRef, 4-effect pipeline
+- `frontend/src/types/market.ts` — all WS event types

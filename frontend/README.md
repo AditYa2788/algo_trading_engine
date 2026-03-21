@@ -1,73 +1,388 @@
-# React + TypeScript + Vite
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+# Frontend — Critical Technical Documentation
 
-Currently, two official plugins are available:
+This document is the authoritative reference for the React trading terminal. It covers the Zustand
+state architecture, every component's data dependencies, WebSocket event handling, the candle
+aggregation pipeline, and the high-frequency order lifecycle.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+---
 
-## React Compiler
+## Table of Contents
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+1. [Tech Stack](#1-tech-stack)
+2. [Directory Structure](#2-directory-structure)
+3. [State Architecture — Zustand Stores](#3-state-architecture--zustand-stores)
+   - 3.1 [Market Store (`marketStore.ts`)](#31-market-store-marketstorets)
+   - 3.2 [Order Store (`orderStore.ts`)](#32-order-store-orderstorets)
+   - 3.3 [Why Not Redux / Context](#33-why-not-redux--context)
+4. [WebSocket Event Pipeline](#4-websocket-event-pipeline)
+5. [Component Reference](#5-component-reference)
+   - 5.1 [CandlestickChart](#51-candlestickchart)
+   - 5.2 [OrderBook](#52-orderbook)
+   - 5.3 [OrderPanel](#53-orderpanel)
+   - 5.4 [App / TopBar](#54-app--topbar)
+6. [Order Lifecycle & Race Condition Handling](#6-order-lifecycle--race-condition-handling)
+7. [Logger Reference](#7-logger-reference)
+8. [Environment Variables](#8-environment-variables)
+9. [Running the Frontend](#9-running-the-frontend)
 
-## Expanding the ESLint configuration
+---
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+## 1. Tech Stack
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+| Layer | Library | Purpose |
+|---|---|---|
+| Framework | React 18 + Vite | Component tree, HMR dev server |
+| Language | TypeScript 5 | Full type safety across all layers |
+| Styling | Tailwind CSS | Utility classes for layout |
+| State | **Zustand v5** | Global stores with selective subscriptions |
+| Charting | TradingView Lightweight Charts v5 | OHLCV candlestick rendering |
+| HTTP | axios | `POST /api/orders`, `DELETE /api/orders/:id` |
+| Package manager | bun | Fast install + dev server start |
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+---
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+## 2. Directory Structure
+
+```
+frontend/src/
+├── store/
+│   ├── marketStore.ts      # WebSocket connection + market data (Zustand)
+│   └── orderStore.ts       # Order placement, cancel, fill tracking (Zustand)
+├── components/
+│   ├── CandlestickChart.tsx # TradingView chart + interval selector
+│   ├── OrderBook.tsx        # Live bid/ask depth grid
+│   └── OrderPanel.tsx       # Order form + My Orders table
+├── hooks/
+│   └── useCandleAggregator.ts  # Aggregates raw trades into OHLCV buckets
+├── types/
+│   └── market.ts            # All WebSocket event interfaces
+├── utils/
+│   └── logger.ts            # Namespaced coloured console loggers
+├── theme.ts                 # Centralised colour/font tokens
+├── App.tsx                  # Root layout + WebSocket init
+└── main.tsx                 # ReactDOM.createRoot entry point
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+---
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## 3. State Architecture — Zustand Stores
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+### 3.1 Market Store (`marketStore.ts`)
+
+Owns the entire WebSocket connection lifecycle and all market data slices.
+
+**State shape:**
+
+| Field | Type | Updated by |
+|---|---|---|
+| `status` | `ConnectionStatus` | WS open/close/error |
+| `lastTrade` | `TradeEvent \| null` | Every `TRADE` WS message (~80/sec) |
+| `depth` | `DepthEvent \| null` | Every `DEPTH` WS message |
+| `lastCanceled` | `CancelEvent \| null` | Every `CANCELED` WS message |
+| `lastFilled` | `FilledEvent \| null` | Every `FILLED` WS message |
+| `historyTrades` | `HistoryTradeEntry[] \| null` | One-time `HISTORY` frame on connect |
+| `error` | `string \| null` | WS errors / reconnect countdowns |
+| `testMode` | `boolean` | Env flag at startup |
+
+**`connect()` action** — called once from `App.tsx`'s `useEffect`. Branches on `isTestMode()`:
+
+- **Live mode** (`startLiveMode`): opens a `WebSocket`, wires all `onmessage`/`onerror`/`onclose`
+  handlers, implements exponential back-off reconnection (1s → 2s → 4s … capped at 30s).
+  Returns a cleanup function that closes the socket and cancels any pending retry timer.
+
+- **Test mode** (`startTestMode`): starts a `setInterval` emitting random-walk `TradeEvent`
+  objects at ~7 ticks/second. No real WebSocket involved.
+
+**`subscribeWithSelector` middleware** is applied so the order store can subscribe to individual
+fields (`lastFilled`, `lastCanceled`) without firing on every state change.
+
+---
+
+### 3.2 Order Store (`orderStore.ts`)
+
+Owns the user's order list and HTTP communication with the API gateway.
+
+**State shape:**
+
+| Field | Type | Description |
+|---|---|---|
+| `orders` | `MyOrder[]` | All orders placed this session |
+| `placing` | `boolean` | True while the HTTP POST is in-flight |
+| `placeError` | `string \| null` | Last order placement error |
+
+**Order status lifecycle:**
+
 ```
+pending  →  active  →  filled    (fully matched by engine)
+                    →  canceled  (user canceled or engine confirmed cancel)
+                    →  error     (HTTP placement failed)
+```
+
+**Module-level hot-path buffers (outside Zustand state):**
+
+```typescript
+const pendingFilledIds = new Set<string>();  // FILLED events received before HTTP 201
+const userOrderIds     = new Set<string>();  // all order_ids placed this session
+```
+
+These live outside Zustand deliberately. Every FILLED event for a synthetic order (~80+/sec)
+hits `_syncFilled`. Without the `userOrderIds` gate, each call would clone the `orders` array
+and trigger a re-render for every subscribed component — even when nothing changed. With the gate:
+
+```
+synthetic FILLED → userOrderIds.has(id) → false → return (zero Zustand work)
+user FILLED      → userOrderIds.has(id) → true  → set() → re-render ✓
+```
+
+**Race condition: WebSocket beats HTTP**
+
+The path from "engine processes order" to "FILLED arrives at browser" is:
+`engine → Redis PUBLISH → broadcaster → WebSocket`. This is often faster than the HTTP round-trip
+`browser → API gateway → HTTP 201 → browser` because the gateway RPUSHes to Redis first, then
+responds — so the engine can process and publish FILLED before the HTTP response travels back.
+
+The fix is `pendingFilledIds`: `_syncFilled` always adds to this Set even if the order isn't in
+`orders` yet. When the HTTP 201 arrives and `placeOrder` adds the order to the store, it checks
+`pendingFilledIds.has(order_id)` and creates the order with `status: 'filled'` directly.
+
+**Cross-store subscriptions** (wired at module import time):
+
+```typescript
+useMarketStore.subscribe(
+  (state) => state.lastFilled,
+  (lastFilled) => useOrderStore.getState()._syncFilled(lastFilled.order_id),
+);
+useMarketStore.subscribe(
+  (state) => state.lastCanceled,
+  (lastCanceled) => useOrderStore.getState()._syncCanceled(lastCanceled.order_id),
+);
+```
+
+These fire synchronously on each WebSocket message — no component or effect wiring needed.
+
+---
+
+### 3.3 Why Not Redux / Context
+
+**Context** was replaced because every state change (including `lastTrade` at 80/sec) re-rendered
+all consumers — `CandlestickChart`, `OrderBook`, `OrderPanel`, `TopBar` — simultaneously.
+
+**Redux** was skipped because the state is two simple, independent domains. Its action/reducer
+boilerplate provides no benefit here.
+
+**Zustand** wins because:
+- Selective subscriptions: `useMarketStore(s => s.depth)` only re-renders when `depth` changes
+- `subscribeWithSelector` enables cross-store wiring without any React component involvement
+- Module-level stores are singletons — no Provider wrapper in the tree
+
+---
+
+## 4. WebSocket Event Pipeline
+
+All market data enters via a single WebSocket connection managed in `marketStore.ts`.
+
+```
+Backend WebSocket (ws://localhost:8000/ws/market)
+         │
+         ▼
+ws.onmessage → JSON.parse(ev.data) as MarketEvent
+         │
+         ├── event == 'HISTORY'  → set({ historyTrades })   [once on connect]
+         ├── event == 'TRADE'    → set({ lastTrade })        [~80/sec]
+         ├── event == 'DEPTH'    → set({ depth })            [after every match]
+         ├── event == 'CANCELED' → set({ lastCanceled })     [on cancel confirm]
+         └── event == 'FILLED'   → set({ lastFilled })       [on order fill]
+```
+
+**Event types** (`src/types/market.ts`):
+
+| Event | Payload fields | Consumer |
+|---|---|---|
+| `HISTORY` | `trades: HistoryTradeEntry[]` | `CandlestickChart` (seeds chart on connect) |
+| `TRADE` | `price`, `volume` | `CandlestickChart`, `OrderBook`, `TopBar` |
+| `DEPTH` | `bids: [price,qty][]`, `asks: [price,qty][]` | `OrderBook` |
+| `CANCELED` | `order_id` | `orderStore._syncCanceled` via subscription |
+| `FILLED` | `order_id` | `orderStore._syncFilled` via subscription |
+
+---
+
+## 5. Component Reference
+
+### 5.1 CandlestickChart
+
+**Store subscriptions:** `lastTrade`, `historyTrades`
+
+**Internal state:** `intervalSec: 1 | 5`, `totalTrades: number`
+
+**`allTradesRef: useRef<HistoryTradeEntry[]>([])`** — persistent buffer of every raw trade seen
+this session (history seed + all live ticks). This is the source of truth for re-aggregation.
+
+**Four effects (in definition order, which matters for React's execution guarantee):**
+
+| # | Trigger | Action |
+|---|---|---|
+| Effect 1 | `historyTrades` changes | Seeds `allTradesRef` from the HISTORY frame |
+| Effect 2 | `lastTrade` changes | Appends each live tick to `allTradesRef` with `Date.now()/1000` |
+| Effect 3 | `historyTrades` or `intervalSec` changes | Calls `aggregateToCandles(allTradesRef.current, intervalSec)` → `series.setData()` |
+| Effect 4 | `candle` changes (from `useCandleAggregator`) | Calls `series.update(candle)` for the in-progress live candle |
+
+**Why Effect 1 before Effect 3?** React runs effects in definition order. When `historyTrades`
+changes both fire. Effect 1 must populate `allTradesRef` before Effect 3 reads it.
+
+**Why `allTradesRef` instead of just `historyTrades`?** `historyTrades` is a frozen snapshot set
+once on connect. Live trades arrive as `lastTrade` (single value, no history). Switching intervals
+would previously lose all live trades. `allTradesRef` grows continuously, so interval switches
+always re-aggregate the complete session.
+
+**`useCandleAggregator` hook** — takes `lastTrade` and `intervalSec`, maintains a single
+in-progress candle ref using wall-clock bucketing:
+```
+bucketTime = Math.floor(Date.now() / (intervalSec * 1000)) * intervalSec
+```
+Resets all state when `intervalSec` changes. Returns the current in-progress candle.
+
+---
+
+### 5.2 OrderBook
+
+**Store subscriptions:** `depth`, `lastTrade`
+
+Renders a two-column grid of bid/ask price levels sourced directly from `DEPTH` events. `lastTrade`
+is used only for the mid-price display row — it does not affect the depth grid. Depth bars use
+percentage-width spans growing outward from the spread.
+
+---
+
+### 5.3 OrderPanel
+
+**Store subscriptions (order store):** `orders`, `placing`, `placeError`, `placeOrder`, `cancelOrder`  
+**Store subscriptions (market store):** `lastTrade`
+
+`lastTrade` is used only for the "fill $current" price shortcut button.
+
+**Order status badge colors:**
+
+| Status | Color |
+|---|---|
+| `pending` | amber (connecting) |
+| `active` | green (connected) |
+| `filled` | accent (teal) |
+| `canceled` | muted grey |
+| `error` | red (disconnected) |
+
+**Cancel button** is shown only for `active` or `pending` orders. `filled` and `canceled` are
+terminal — no cancel button rendered.
+
+**`cancelOrder` flow:**
+1. Optimistic update → status `'canceled'`
+2. `DELETE /api/orders/:id` sent
+3. If HTTP fails → rollback to `'active'`
+4. If HTTP succeeds → engine queues the cancel; WS `CANCELED` event later confirms definitively
+
+---
+
+### 5.4 App / TopBar
+
+**`App.tsx`** has no providers. It calls `connect()` from `useMarketStore` once via `useEffect`
+and returns the disconnect cleanup. Zustand stores are module singletons.
+
+**`TopBar`** subscribes to `status`, `lastTrade`, `error`, `testMode` with four separate
+selectors — only re-renders when one of those four slices changes.
+
+---
+
+## 6. Order Lifecycle & Race Condition Handling
+
+```
+User clicks Submit
+       │
+       ▼
+placeOrder() starts
+  └── axios.post('/api/orders')  ──── await ────┐
+                                                 │
+       ┌─── WebSocket path (often faster) ───┐  │
+       │                                     │  │
+       │  Engine: RPUSH → BLPOP → match      │  │
+       │  → PUBLISH FILLED{order_id}         │  │
+       │  → WebSocket broadcaster            │  │
+       │  → browser onmessage                │  │
+       │  → set({ lastFilled })              │  │
+       │  → subscription fires               │  │
+       │  → _syncFilled(order_id)            │  │
+       │    pendingFilledIds.add(order_id)   │  │
+       │    userOrderIds.has → false → skip  │  │
+       └─────────────────────────────────────┘  │
+                                                 │ HTTP 201 arrives
+                                   placeOrder resumes
+                                   userOrderIds.add(order_id)
+                                   pendingFilledIds.has(order_id) → true
+                                   → order born as status:'filled'
+```
+
+If the HTTP response arrives first (Scenario B — no race condition):
+```
+placeOrder resumes → userOrderIds.add(id) → pendingFilledIds.has(id) → false
+→ order born as status:'active'
+→ FILLED WS event arrives later
+→ _syncFilled → userOrderIds.has(id) → true → set() → status:'filled'
+```
+
+Both scenarios result in the correct final state.
+
+---
+
+## 7. Logger Reference
+
+All loggers are in `src/utils/logger.ts`. Debug logs are hidden unless `VITE_LOG_DEBUG=true` or
+`?debug` is in the URL. Info/warn/error always show.
+
+| Export | Namespace | Color | Used for |
+|---|---|---|---|
+| `wsLog` | `[WebSocket]` | Blue | WS connect, disconnect, all incoming events |
+| `orderLog` | `[Order]` | Orange | Order placement, fill, cancel lifecycle |
+| `candleLog` | `[Candle]` | Amber | Candle open/close/tick (debug only) |
+| `chartLog` | `[Chart]` | Teal | Chart init, setData calls, series updates |
+| `testLog` | `[TestMode]` | Purple | Test mode tick events |
+
+**Key logs to verify the FILLED pipeline:**
+
+```
+[WebSocket]  msg #N FILLED  order=<uuid>           ← engine published, frontend received
+[Order]      [WS→sub] FILLED for USER order <uuid> ← subscription matched user order
+[Order]      ✔ FILLED confirmed for order <uuid>   ← store updated, badge turns filled
+[Order]      [RACE] FILLED arrived before HTTP 201  ← race condition was handled
+```
+
+---
+
+## 8. Environment Variables
+
+Defined in `frontend/.env` (copy from `.env.example`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `VITE_WS_URL` | `ws://localhost:8000/ws/market` | WebSocket broadcaster endpoint |
+| `VITE_API_URL` | `http://localhost:8080` | API gateway base URL |
+| `VITE_SYMBOL` | `SYNTH` | Trading symbol sent in order payloads |
+| `VITE_TEST_MODE` | `false` | `true` disables WebSocket; uses fake ticker |
+| `VITE_LOG_DEBUG` | `false` | `true` enables debug-level logs in console |
+
+---
+
+## 9. Running the Frontend
+
+```bash
+cd frontend
+bun install          # install dependencies (first time only)
+bun dev              # dev server at http://localhost:5173
+```
+
+Or with Docker Compose from the project root:
+
+```bash
+docker compose up --build frontend
+```
+
+All backend services must be running before opening the browser. See the [root README](../Readme.md)
+for the full startup sequence.

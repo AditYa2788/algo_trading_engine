@@ -1,0 +1,110 @@
+services:
+
+  # ── 1. Message Broker ────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: nextbull_redis
+    # AOF persistence: every write is fsynced — survives container restarts
+    command: redis-server --appendonly yes --loglevel warning
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # ── 2. Matching Engine ────────────────────────────────────────────────────────
+  engine:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_engine
+    command: python matching_engine.py
+    environment:
+      - REDIS_HOST=redis
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── 3. Market Generator ───────────────────────────────────────────────────────
+  generator:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_generator
+    command: python market_generator.py
+    environment:
+      - REDIS_HOST=redis
+    depends_on:
+      redis:
+        condition: service_healthy
+      engine:
+        condition: service_started
+    restart: unless-stopped
+
+  # ── 4. API Gateway ────────────────────────────────────────────────────────────
+  gateway:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_gateway
+    command: python api_gateway.py
+    ports:
+      - "8080:8080"
+    environment:
+      - REDIS_HOST=redis
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── 5. WebSocket Broadcaster ──────────────────────────────────────────────────
+  broadcaster:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_broadcaster
+    command: python websocket_server.py
+    ports:
+      - "8000:8000"
+    environment:
+      - REDIS_HOST=redis
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── 6. Frontend (Vite dev server) ─────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: nextbull_frontend
+    ports:
+      - "5173:5173"
+    environment:
+      # Browser-side vars — must point to host-mapped ports, not container names,
+      # because the browser runs on the host machine, not inside Docker.
+      - VITE_API_URL=http://localhost:8080
+      - VITE_WS_URL=ws://localhost:8000/ws/market
+      - VITE_SYMBOL=SYNTH
+      - VITE_TEST_MODE=false
+      - VITE_LOG_DEBUG=false
+    depends_on:
+      - gateway
+      - broadcaster
+    # Hot-reload: mount source dirs; anonymous volume keeps container node_modules intact
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/public:/app/public
+      - ./frontend/index.html:/app/index.html
+    restart: unless-stopped
+
+volumes:
+  # Named volume so Redis data persists across `docker-compose down` / restarts
+  redis_data:

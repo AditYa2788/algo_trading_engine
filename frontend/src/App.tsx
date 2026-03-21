@@ -41,11 +41,9 @@ function StatusDot({ status }: { status: ConnectionStatus }) {
 }
 
 function TopBar() {
-  // Selective subscriptions — each re-renders only when its own slice changes
-  const status    = useMarketStore((s) => s.status);
-  const lastTrade = useMarketStore((s) => s.lastTrade);
-  const error     = useMarketStore((s) => s.error);
-  const testMode  = useMarketStore((s) => s.testMode);
+  const status   = useMarketStore((s) => s.status);
+  const error    = useMarketStore((s) => s.error);
+  const testMode = useMarketStore((s) => s.testMode);
 
   return (
     <header
@@ -76,23 +74,6 @@ function TopBar() {
             }}
           >
             TEST MODE
-          </span>
-        )}
-      </div>
-
-      {/* Last trade price */}
-      <div className="flex items-center gap-2">
-        {lastTrade && (
-          <span
-            className="font-mono text-sm font-semibold tabular-nums"
-            style={{ color: theme.text.primary }}
-          >
-            ${lastTrade.price.toFixed(2)}
-          </span>
-        )}
-        {lastTrade && (
-          <span className="font-mono text-xs" style={{ color: theme.text.muted }}>
-            qty&nbsp;{lastTrade.volume}
           </span>
         )}
       </div>

@@ -1,23 +1,42 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CandlestickData, UTCTimestamp } from 'lightweight-charts';
 import type { TradeEvent } from '../types/market';
+import { theme } from '../theme';
 import { candleLog } from '../utils/logger';
+
+export type VolumeBar = {
+  time:  UTCTimestamp;
+  value: number;
+  color: string;
+};
+
+export type CandleAggResult = {
+  candle:    CandlestickData<UTCTimestamp> | null;
+  volumeBar: VolumeBar | null;
+};
+
+const BULL_COLOR = theme.chart.bull + 'aa'; // ~67% opacity
+const BEAR_COLOR = theme.chart.bear + 'aa';
 
 export function useCandleAggregator(
   lastTrade: TradeEvent | null,
   intervalSec: 1 | 5 = 1,
-): CandlestickData<UTCTimestamp> | null {
-  const currentRef    = useRef<CandlestickData<UTCTimestamp> | null>(null);
+): CandleAggResult {
+  const currentRef     = useRef<CandlestickData<UTCTimestamp> | null>(null);
+  const volumeRef      = useRef<number>(0);
   const candleCountRef = useRef(0);
 
   const [displayCandle, setDisplayCandle] =
     useState<CandlestickData<UTCTimestamp> | null>(null);
+  const [displayVolume, setDisplayVolume] = useState<VolumeBar | null>(null);
 
   // Reset aggregator state whenever the interval changes
   useEffect(() => {
     currentRef.current   = null;
+    volumeRef.current    = 0;
     candleCountRef.current = 0;
     setDisplayCandle(null);
+    setDisplayVolume(null);
   }, [intervalSec]);
 
   useEffect(() => {
@@ -27,20 +46,21 @@ export function useCandleAggregator(
     const bucketTime = (
       Math.floor(Date.now() / (intervalSec * 1000)) * intervalSec
     ) as UTCTimestamp;
-    const { price } = lastTrade;
+    const { price, volume } = lastTrade;
 
     if (!currentRef.current || currentRef.current.time !== bucketTime) {
       if (currentRef.current) {
         const c = currentRef.current;
         candleLog.info(
           `Candle #${candleCountRef.current} closed`,
-          `O=${c.open}  H=${c.high}  L=${c.low}  C=${c.close}`,
+          `O=${c.open}  H=${c.high}  L=${c.low}  C=${c.close}  V=${volumeRef.current}`,
         );
       }
 
       candleCountRef.current += 1;
+      volumeRef.current = volume;
       currentRef.current = {
-        time: bucketTime,
+        time:  bucketTime,
         open:  price,
         high:  price,
         low:   price,
@@ -58,15 +78,22 @@ export function useCandleAggregator(
         low:   Math.min(currentRef.current.low,  price),
         close: price,
       };
+      volumeRef.current += volume;
       candleLog.debug(
         `Candle #${candleCountRef.current} tick`,
-        `close=$${price}`,
+        `close=$${price}  vol=${volumeRef.current}`,
         `H=${currentRef.current.high}  L=${currentRef.current.low}`,
       );
     }
 
-    setDisplayCandle({ ...currentRef.current });
+    const c = currentRef.current;
+    setDisplayCandle({ ...c });
+    setDisplayVolume({
+      time:  bucketTime,
+      value: volumeRef.current,
+      color: c.close >= c.open ? BULL_COLOR : BEAR_COLOR,
+    });
   }, [lastTrade, intervalSec]);
 
-  return displayCandle;
+  return { candle: displayCandle, volumeBar: displayVolume };
 }

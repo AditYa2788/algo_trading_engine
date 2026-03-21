@@ -1,16 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  createChart,
-  CandlestickSeries,
-  CrosshairMode,
-  type IChartApi,
-  type ISeriesApi,
-  type UTCTimestamp,
-  type CandlestickData,
-} from 'lightweight-charts';
+import type { CandlestickData, HistogramData, UTCTimestamp } from 'lightweight-charts';
 import { theme } from '../theme';
 import { useMarketStore } from '../store/marketStore';
 import { useCandleAggregator } from '../hooks/useCandleAggregator';
+import { useChartInit } from '../hooks/useChartInit';
+import { aggregateToCandles } from '../utils/chartAggregation';
 import { chartLog } from '../utils/logger';
 import type { HistoryTradeEntry } from '../types/market';
 
@@ -18,32 +12,6 @@ const INTERVALS: { label: string; value: 1 | 5 }[] = [
   { label: '1s', value: 1 },
   { label: '5s', value: 5 },
 ];
-
-/**
- * Aggregate raw trade entries (oldest → newest) into OHLCV candles for the
- * given interval. This mirrors the same bucketing logic in useCandleAggregator
- * so historical and live candles align perfectly on the time scale.
- */
-function aggregateToCandles(
-  trades: HistoryTradeEntry[],
-  intervalSec: number,
-): CandlestickData<UTCTimestamp>[] {
-  const buckets = new Map<number, CandlestickData<UTCTimestamp>>();
-
-  for (const trade of trades) {
-    const t = (Math.floor(trade.ts / intervalSec) * intervalSec) as UTCTimestamp;
-    const b = buckets.get(t);
-    if (!b) {
-      buckets.set(t, { time: t, open: trade.price, high: trade.price, low: trade.price, close: trade.price });
-    } else {
-      b.high  = Math.max(b.high, trade.price);
-      b.low   = Math.min(b.low,  trade.price);
-      b.close = trade.price;
-    }
-  }
-
-  return Array.from(buckets.values()).sort((a, b) => (a.time as number) - (b.time as number));
-}
 
 function NoDataOverlay() {
   return (
@@ -57,79 +25,31 @@ function NoDataOverlay() {
 }
 
 export function CandlestickChart() {
-  // Selective subscriptions — only re-renders when these two slices change
   const lastTrade     = useMarketStore((s) => s.lastTrade);
   const historyTrades = useMarketStore((s) => s.historyTrades);
   const [intervalSec, setIntervalSec] = useState<1 | 5>(1);
   const [totalTrades, setTotalTrades] = useState(0);
-  const candle = useCandleAggregator(lastTrade, intervalSec);
 
-  const containerRef   = useRef<HTMLDivElement>(null);
-  const chartRef       = useRef<IChartApi | null>(null);
-  const seriesRef      = useRef<ISeriesApi<'Candlestick'> | null>(null);
-  const updateCountRef = useRef(0);
-  // Keep latest candle in a ref so we can re-apply it after seeding history
-  const candleRef      = useRef(candle);
-  useEffect(() => { candleRef.current = candle; }, [candle]);
+  const { candle, volumeBar } = useCandleAggregator(lastTrade, intervalSec);
 
-  // Persistent buffer of ALL raw trades: initial history + every live tick.
-  // This is the single source of truth for re-aggregation on interval switches.
+  // containerRef is passed to useChartInit which owns the chart lifecycle
+  const containerRef = useRef<HTMLDivElement>(null);
+  const { seriesRef, volSeriesRef } = useChartInit(containerRef);
+
+  // Shadow refs so effects can read the latest values without becoming
+  // stale closures (avoids re-running Effect 3 on every candle tick)
+  const candleRef    = useRef(candle);
+  const volumeBarRef = useRef(volumeBar);
+  useEffect(() => { candleRef.current    = candle;    }, [candle]);
+  useEffect(() => { volumeBarRef.current = volumeBar; }, [volumeBar]);
+
+  // Persistent buffer of ALL raw trades (history seed + every live tick).
+  // Single source of truth for interval-switch re-aggregation.
   const allTradesRef = useRef<HistoryTradeEntry[]>([]);
 
-  // ── Initialise chart once ────────────────────────────────────────────────
-  useEffect(() => {
-    if (!containerRef.current) return;
-
-    chartLog.info('Initialising chart…');
-
-    const chart = createChart(containerRef.current, {
-      autoSize: true,
-      layout: {
-        background: { color: theme.bg.secondary },
-        textColor: theme.text.secondary,
-        fontFamily: "'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace",
-        fontSize: 11,
-      },
-      grid: {
-        vertLines: { color: theme.chart.grid },
-        horzLines: { color: theme.chart.grid },
-      },
-      crosshair: {
-        mode: CrosshairMode.Normal,
-        vertLine: { color: theme.chart.crosshair, labelBackgroundColor: theme.bg.tertiary },
-        horzLine: { color: theme.chart.crosshair, labelBackgroundColor: theme.bg.tertiary },
-      },
-      timeScale: {
-        borderColor: theme.border,
-        timeVisible: true,
-        secondsVisible: true,
-      },
-      rightPriceScale: { borderColor: theme.border },
-    });
-
-    const series = chart.addSeries(CandlestickSeries, {
-      upColor:         theme.chart.bull,
-      downColor:       theme.chart.bear,
-      borderUpColor:   theme.chart.bull,
-      borderDownColor: theme.chart.bear,
-      wickUpColor:     theme.chart.wickBull,
-      wickDownColor:   theme.chart.wickBear,
-    });
-
-    chartRef.current  = chart;
-    seriesRef.current = series;
-    chartLog.info('Chart created ✓');
-
-    return () => {
-      chart.remove();
-      chartRef.current  = null;
-      seriesRef.current = null;
-    };
-  }, []);
-
   // ── Effect 1: Seed the trade buffer when the HISTORY frame arrives ───────
-  // Must be defined before Effect 3 so allTradesRef is populated first when
-  // both fire in the same render (React runs effects in definition order).
+  // Must be defined before Effect 3 — React runs effects in definition order,
+  // and Effect 3 reads allTradesRef which Effect 1 populates.
   useEffect(() => {
     if (!historyTrades) return;
     allTradesRef.current = [...historyTrades];
@@ -138,58 +58,47 @@ export function CandlestickChart() {
   }, [historyTrades]);
 
   // ── Effect 2: Append every live trade to the persistent buffer ───────────
-  // This keeps allTradesRef up-to-date so interval switches always include
-  // every trade seen since the page loaded, not just the initial history.
   useEffect(() => {
     if (!lastTrade) return;
-    allTradesRef.current.push({
-      price:  lastTrade.price,
-      volume: lastTrade.volume,
-      ts:     Date.now() / 1000,
-    });
+    allTradesRef.current.push({ price: lastTrade.price, volume: lastTrade.volume, ts: Date.now() / 1000 });
     setTotalTrades(allTradesRef.current.length);
   }, [lastTrade]);
 
-  // ── Effect 3: Re-aggregate from the full buffer and repaint the chart ────
-  // Fires when history first arrives (so the chart populates on connect) AND
-  // when the interval selector changes (so ALL accumulated trades are used,
-  // not just the frozen initial snapshot).
+  // ── Effect 3: Re-aggregate and repaint all series ─────────────────────────
+  // Fires on first history arrival and whenever the interval selector changes.
+  // To add a new indicator: call your aggregation function here and call
+  // setData on its series ref (add that ref via useChartInit).
   useEffect(() => {
-    if (!seriesRef.current || allTradesRef.current.length === 0) return;
+    if (!seriesRef.current || !volSeriesRef.current || allTradesRef.current.length === 0) return;
 
-    const candles = aggregateToCandles(allTradesRef.current, intervalSec);
-    seriesRef.current.setData(candles as CandlestickData<UTCTimestamp>[]);
-    updateCountRef.current = candles.length;
+    const { candles, volumes } = aggregateToCandles(allTradesRef.current, intervalSec);
+    seriesRef.current.setData(candles);
+    volSeriesRef.current.setData(volumes);
     chartLog.info(
-      `Redrawn: ${candles.length} candles (${intervalSec}s) ` +
-      `from ${allTradesRef.current.length} total trades`,
+      `Redrawn: ${candles.length} candles (${intervalSec}s) from ${allTradesRef.current.length} trades`,
     );
 
-    // Re-apply the in-progress live candle so there is no gap between the
-    // seeded history and the current tick.
+    // Re-apply the in-progress live candle so there is no gap at the right edge
     if (candleRef.current) {
-      try {
-        seriesRef.current.update(candleRef.current as CandlestickData<UTCTimestamp>);
-      } catch {
-        // candle timestamp may predate the last seeded candle — safe to ignore
-      }
+      try { seriesRef.current.update(candleRef.current); } catch { /* timestamp behind last seeded candle */ }
     }
-  }, [historyTrades, intervalSec]);
+    if (volumeBarRef.current) {
+      try { volSeriesRef.current.update(volumeBarRef.current as HistogramData<UTCTimestamp>); } catch { /* same */ }
+    }
+  }, [historyTrades, intervalSec, seriesRef, volSeriesRef]);
 
-  // ── Effect 4: Push each live candle tick to the chart series ─────────────
+  // ── Effect 4: Push each live candle + volume tick ─────────────────────────
+  // To add a new live-updating series: call update on its ref here.
   useEffect(() => {
-    if (!seriesRef.current || !candle) return;
+    if (!seriesRef.current || !volSeriesRef.current || !candle || !volumeBar) return;
     try {
       seriesRef.current.update(candle as CandlestickData<UTCTimestamp>);
-      updateCountRef.current += 1;
-      chartLog.debug(
-        `update #${updateCountRef.current}`,
-        `O=${candle.open} H=${candle.high} L=${candle.low} C=${candle.close}`,
-      );
+      volSeriesRef.current.update(volumeBar as HistogramData<UTCTimestamp>);
+      chartLog.debug(`tick  O=${candle.open} H=${candle.high} L=${candle.low} C=${candle.close} V=${volumeBar.value}`);
     } catch (err) {
-      chartLog.error('series.update failed', err, candle);
+      chartLog.error('series.update failed', err);
     }
-  }, [candle]);
+  }, [candle, volumeBar, seriesRef, volSeriesRef]);
 
   const hasData = totalTrades > 0 || !!candle;
 
@@ -229,7 +138,7 @@ export function CandlestickChart() {
         )}
       </div>
 
-      {/* Chart canvas */}
+      {/* Chart canvas — useChartInit mounts the TradingView chart into this div */}
       <div ref={containerRef} className="flex-1 relative">
         {!hasData && <NoDataOverlay />}
       </div>

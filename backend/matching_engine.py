@@ -76,28 +76,39 @@ class OrderBook:
                 break
 
             ask_queue = self.asks[ask_price]
-            
+            stp_skipped = []
+
             while ask_queue and remaining_qty > 0:
                 oldest_ask = ask_queue[0]
-                
+
                 if oldest_ask.get('status') == "CANCELED":
-                    ask_queue.popleft() 
-                    continue 
+                    ask_queue.popleft()
+                    continue
+
+                # Self-trade prevention: temporarily remove and skip maker orders
+                # from the same user; restore them after this price level is done.
+                if oldest_ask.get('user_id') and oldest_ask.get('user_id') == buy_order.get('user_id'):
+                    stp_skipped.append(ask_queue.popleft())
+                    logging.info(f"STP: skipped self-trade ask {stp_skipped[-1].get('order_id')}")
+                    continue
 
                 trade_qty = min(remaining_qty, oldest_ask['qty'])
-                
-                # FIX 1: Execute at the Maker's price (ask_price), not the Taker's
+
                 self.execute_trade(ask_price, trade_qty)
-                
+
                 remaining_qty -= trade_qty
                 oldest_ask['qty'] -= trade_qty
-                
+
                 if oldest_ask['qty'] == 0:
                     completed_ask = ask_queue.popleft()
                     ask_id = completed_ask.get('order_id')
                     if ask_id and ask_id in self.order_map:
                         del self.order_map[ask_id]
-            
+
+            # Restore skipped orders at front of queue preserving time priority
+            for o in reversed(stp_skipped):
+                ask_queue.appendleft(o)
+
             if not ask_queue:
                 del self.asks[ask_price]
 
@@ -125,6 +136,7 @@ class OrderBook:
                 break
 
             bid_queue = self.bids[bid_price]
+            stp_skipped = []
 
             while bid_queue and remaining_qty > 0:
                 oldest_bid = bid_queue[0]
@@ -133,9 +145,15 @@ class OrderBook:
                     bid_queue.popleft()
                     continue
 
+                # Self-trade prevention: temporarily remove and skip maker orders
+                # from the same user; restore them after this price level is done.
+                if oldest_bid.get('user_id') and oldest_bid.get('user_id') == sell_order.get('user_id'):
+                    stp_skipped.append(bid_queue.popleft())
+                    logging.info(f"STP: skipped self-trade bid {stp_skipped[-1].get('order_id')}")
+                    continue
+
                 trade_qty = min(remaining_qty, oldest_bid['qty'])
 
-                # FIX 1: Execute at the Maker's price (bid_price)
                 self.execute_trade(bid_price, trade_qty)
 
                 remaining_qty -= trade_qty
@@ -146,6 +164,10 @@ class OrderBook:
                     bid_id = completed_bid.get('order_id')
                     if bid_id and bid_id in self.order_map:
                         del self.order_map[bid_id]
+
+            # Restore skipped orders at front of queue preserving time priority
+            for o in reversed(stp_skipped):
+                bid_queue.appendleft(o)
 
             if not bid_queue:
                 del self.bids[bid_price]

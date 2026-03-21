@@ -1,0 +1,511 @@
+
+# Backend — Critical Technical Documentation
+
+This document is the authoritative reference for the four Python microservices that power the exchange.  
+It covers what each script does, the exact Redis primitives it touches, and how they cooperate to move
+an order from submission to a live WebSocket frame.
+
+---
+
+## Table of Contents
+
+1. [High-Level Architecture](#1-high-level-architecture)
+2. [Redis as the Central Nervous System](#2-redis-as-the-central-nervous-system)
+3. [Service-by-Service Reference](#3-service-by-service-reference)
+   - 3.1 [Matching Engine (`matching_engine.py`)](#31-matching-engine-matching_enginepy)
+   - 3.2 [Synthetic Market Generator (`market_generator.py`)](#32-synthetic-market-generator-market_generatorpy)
+   - 3.3 [API Gateway (`api_gateway.py`)](#33-api-gateway-api_gatewaypy)
+   - 3.4 [WebSocket Broadcaster (`websocket_server.py`)](#34-websocket-broadcaster-websocket_serverpy)
+4. [End-to-End Data Flow](#4-end-to-end-data-flow)
+5. [Redis Key Reference](#5-redis-key-reference)
+6. [Configuration & Environment Variables](#6-configuration--environment-variables)
+7. [Startup Order & Dependency Rules](#7-startup-order--dependency-rules)
+8. [Known Edge Cases & Design Decisions](#8-known-edge-cases--design-decisions)
+
+---
+
+## 1. High-Level Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                        PRODUCERS                                 │
+│                                                                  │
+│   ┌───────────────────┐       ┌──────────────────────────────┐  │
+│   │  market_generator │       │       api_gateway            │  │
+│   │  (GBM-driven bot) │       │  (FastAPI  :8080)            │  │
+│   └────────┬──────────┘       └──────────────┬───────────────┘  │
+│            │  RPUSH                           │  RPUSH           │
+│            ▼                                 ▼                   │
+│   ─────────────────────────────────────────────────────────     │
+│              Redis LIST  ·  incoming_orders                      │
+│   ─────────────────────────────────────────────────────────     │
+│                             │  BLPOP                            │
+│                             ▼                                    │
+│                  ┌──────────────────────┐                        │
+│                  │   matching_engine    │ ◄── In-Memory LOB       │
+│                  │   (single-threaded   │     (bids / asks /     │
+│                  │    worker)           │      order_map)        │
+│                  └──────┬───────────────┘                        │
+│                         │  PUBLISH  +  LPUSH/LTRIM               │
+│                         ▼                                        │
+│   ─────────────────────────────────────────────────────────     │
+│     Redis PUBSUB · market_updates   │  Redis LIST · trade_history│
+│   ─────────────────────────────────────────────────────────     │
+│                         │  SUBSCRIBE / LRANGE                    │
+│                         ▼                                        │
+│              ┌───────────────────────┐                           │
+│              │  websocket_server     │ ──► ws://localhost:8000   │
+│              │  (FastAPI  :8000)     │     /ws/market            │
+│              └───────────────────────┘                           │
+│                                                CONSUMERS: React  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+There are **two producer paths** into Redis:
+
+| Producer | What it pushes | Redis operation |
+|---|---|---|
+| `market_generator.py` | Randomized synthetic Limit orders (BUY + SELL pairs) | `RPUSH incoming_orders` |
+| `api_gateway.py` | Human/bot LIMIT/MARKET/CANCEL orders from the HTTP API | `RPUSH incoming_orders` |
+
+There is exactly **one consumer** of the queue: `matching_engine.py`.  
+After matching, it fans out results over **one Pub/Sub channel** consumed by `websocket_server.py`.
+
+---
+
+## 2. Redis as the Central Nervous System
+
+The system uses **three separate Redis structures**, each with a distinct role:
+
+### 2.1 `incoming_orders` — Redis List (Work Queue)
+
+**Purpose**: Decouples order ingestion from order execution.  
+**Write** (both producers): `RPUSH incoming_orders <json>`  
+**Read** (engine only): `BLPOP incoming_orders 0` — blocks until an item arrives, pops from the left.
+
+Because RPUSH appends to the right and BLPOP consumes from the left, this forms a strict FIFO queue.
+The engine never polls; it sleeps in the kernel until work arrives, giving zero idle CPU usage.
+
+### 2.2 `market_updates` — Redis Pub/Sub Channel
+
+**Purpose**: Broadcast real-time engine events (trades, depth snapshots, cancellations) to any number of
+WebSocket connections without the engine needing to know how many clients exist.  
+**Publish** (engine): `PUBLISH market_updates <json>`  
+**Subscribe** (broadcaster): `pubsub.subscribe('market_updates')` then `get_message()` polling.
+
+Three event types flow through this channel:
+
+| `event` field | Payload fields | When emitted |
+|---|---|---|
+| `TRADE` | `price`, `volume` | Every matched trade |
+| `DEPTH` | `bids[]`, `asks[]` | After every PLACE or CANCEL |
+| `CANCELED` | `order_id` | After a successful cancel |
+
+### 2.3 `trade_history` — Redis List (Persistent Ring Buffer)
+
+**Purpose**: Store the last N trades so new WebSocket clients can receive a fully-seeded chart without
+waiting for live trades to accumulate.  
+**Write** (engine): `LPUSH trade_history <json>` followed immediately by `LTRIM trade_history 0 1999`  
+**Read** (broadcaster): `LRANGE trade_history 0 999` — fetched once per new client connection.
+
+Because `LPUSH` prepends, the list is always newest-first. The broadcaster reverses the slice before
+sending so the client receives trades in chronological order.
+
+---
+
+## 3. Service-by-Service Reference
+
+### 3.1 Matching Engine (`matching_engine.py`)
+
+**Role**: The core exchange. Single-threaded, purely in-memory, authoritative state of the order book.
+
+#### In-Memory Data Structures
+
+```python
+self.bids      = {}   # dict[price_float → deque[order_dict]]   — resting buy orders
+self.asks      = {}   # dict[price_float → deque[order_dict]]   — resting sell orders
+self.order_map = {}   # dict[order_id_str → order_dict]         — O(1) cancel lookup
+```
+
+`bids` and `asks` are plain Python dicts keyed by price. Each price level holds a `collections.deque`
+of order dicts, maintaining FIFO time priority within the level at O(1) append/popleft cost.
+
+#### Order Processing Flow
+
+```
+BLPOP incoming_orders
+        │
+        ▼
+process_order(message)
+        │
+        ├── action == "PLACE" ──► place_order()
+        │                              │
+        │                    side == "BUY"  ──► match_buy()
+        │                    side == "SELL" ──► match_sell()
+        │                              │
+        │                    broadcast_depth()
+        │
+        └── action == "CANCEL" ──► cancel_order()   ← O(1) flag in order_map
+                                        │
+                                   PUBLISH CANCELED
+                                   broadcast_depth()
+```
+
+#### Price-Time Priority
+
+For a BUY order arriving as taker:
+1. `sorted(self.asks.keys())` — prices iterated lowest-first (best ask first).
+2. At each price level, `ask_queue[0]` is the oldest resting order (FIFO).
+3. Execution stops when `ask_price > buy_price` (for LIMIT) or `remaining_qty == 0`.
+
+For a SELL order arriving as taker, the mirror applies: `sorted(self.bids.keys(), reverse=True)`.
+
+#### Lazy Deletion for Cancellations
+
+Rather than scanning all price-level queues (O(N) worst case), `cancel_order()` only sets
+`order_map[order_id]['status'] = "CANCELED"` and removes the entry from `order_map`.
+When the matching loop eventually reaches that resting order at the front of its deque, it checks
+`oldest_ask.get('status') == "CANCELED"` and pops it without execution. This makes cancellation
+O(1) at the time of the cancel request; cleanup happens lazily during the next match attempt.
+
+#### Self-Trade Prevention (STP)
+
+The engine prevents a user from trading against their own resting orders. Inside `match_buy()` and
+`match_sell()`, before executing against any resting maker order, the engine compares
+`taker['user_id']` with `maker['user_id']`. On a match:
+
+1. The maker order is temporarily `popleft()`-ed into a local `stp_skipped` list.
+2. Matching continues against the next resting order at the same price level.
+3. After the price level is exhausted, all skipped orders are restored via `appendleft()` in
+   reverse order — preserving their original time priority relative to each other.
+
+This means a self-trade order is silently bypassed; neither side is canceled. The resting order
+stays in the book and can still match against other users. A log line is emitted for every skip:
+`"STP: skipped self-trade ask <order_id>"`
+
+#### Trade Execution
+
+Every matched fill calls `execute_trade(maker_price, qty)`:
+- Publishes `{"event": "TRADE", "price": ..., "volume": ...}` to `market_updates`.
+- `LPUSH`es `{"price": ..., "volume": ..., "ts": <unix float>}` into `trade_history`.
+- `LTRIM`s `trade_history` to `TRADE_HISTORY_CAP` (default 2000) to cap memory.
+
+Trades always execute at the **maker's resting price** (not the taker's submitted price), enforcing
+market fairness.
+
+---
+
+### 3.2 Synthetic Market Generator (`market_generator.py`)
+
+**Role**: Continuously injects synthetic limit orders so the book is never empty and trades fire
+at realistic frequency (50-100+ messages/sec at default tick = 0.1 s with 2-6 order pairs/tick).
+
+#### Geometric Brownian Motion Model
+
+Each tick advances the baseline price using the discrete GBM formula:
+
+```
+S_t = S_{t-1} · exp( (μ - σ²/2)·Δt  +  σ·√Δt·Z )
+```
+
+where `Z ~ N(0,1)`, `Δt = 1` (dimensionless step), and the parameters are:
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `MARKET_INITIAL_PRICE` | 150.0 | Starting price S₀ |
+| `MARKET_MU` | 0.00005 | Drift per tick (slight upward bias) |
+| `MARKET_SIGMA` | 0.0015 | Volatility per tick |
+| `MARKET_TICK_S` | 0.1 | Wall-clock sleep between ticks (seconds) |
+
+#### Order Generation Logic (Crossing Spread Design)
+
+After each GBM step, `generate_orders(base_price, num_orders)` creates `num_orders` BUY/SELL pairs:
+
+```python
+bid_price = base_price * (1 + random.uniform(0.0001, 0.001))   # above baseline
+ask_price = base_price * (1 - random.uniform(0.0001, 0.001))   # below baseline
+```
+
+This is the **critical design choice**: bids are priced *above* the baseline and asks *below* it.
+When these land in the order book, resting asks are already below incoming bid prices and resting bids
+are above incoming ask prices, so almost every synthetic order immediately matches and generates a
+trade. Without this inversion, the spread would widen indefinitely and no trades would ever fire.
+
+Each order is a fully-formed JSON payload written directly to `incoming_orders` via `RPUSH` — it is
+indistinguishable from a human order submitted through the API gateway.
+
+#### Throughput
+
+With `MARKET_TICK_S=0.1` and `num_orders = random.randint(2, 6)` (mean ~4), the generator pushes
+~80 orders per second into the queue, comfortably within the 50-100 target.
+
+---
+
+### 3.3 API Gateway (`api_gateway.py`)
+
+**Role**: The only HTTP entry point for human users (and optional bots). Validates, enriches, and
+queues orders without ever touching the matching engine directly.
+
+**Port**: `8080` (configurable via `GATEWAY_PORT`)  
+**Framework**: FastAPI + Uvicorn (async I/O, single process)
+
+#### Endpoints
+
+| Method | Path | Payload | Effect |
+|---|---|---|---|
+| `POST` | `/api/orders` | `OrderRequest` JSON body | Enriches with `order_id` + `timestamp`, RPUSHes `action=PLACE` to `incoming_orders`, returns `{"order_id": ..., "timestamp": ...}` |
+| `DELETE` | `/api/orders/{order_id}` | — | RPUSHes `action=CANCEL` to `incoming_orders`, returns `{"order_id": ...}` |
+
+#### Pydantic Validation (`OrderRequest`)
+
+The Pydantic model enforces these rules *before* any Redis write occurs:
+
+| Field | Rule |
+|---|---|
+| `side` | Regex `^(BUY\|SELL)$` — rejects anything else at the schema level |
+| `type` | Regex `^(LIMIT\|MARKET)$` |
+| `price` | `gt=0` if provided; `None` for market orders |
+| `qty` | `gt=0` — no zero or negative quantities |
+| `@model_validator` | LIMIT orders must have `price`; MARKET orders must NOT have `price` |
+
+If any rule fails, FastAPI returns `422 Unprocessable Entity` and nothing is written to Redis.
+
+#### CORS
+
+`CORSMiddleware` is configured with `allow_origins=["*"]` to accept requests from the React dev
+server (`localhost:5173`) and any deployed frontend origin.
+
+---
+
+### 3.4 WebSocket Broadcaster (`websocket_server.py`)
+
+**Role**: Subscribes to the `market_updates` Pub/Sub channel and fans out every engine event to all
+connected browser clients. Also serves historical trade data to newly connected clients.
+
+**Port**: `8000` (configurable via `BROADCASTER_PORT`)  
+**Endpoint**: `ws://localhost:8000/ws/market`
+
+#### History-First Connect Protocol
+
+When a new client opens the WebSocket, the server follows a strict two-step sequence:
+
+```
+Step 1:  LRANGE trade_history 0 999   (up to WS_HISTORY_LIMIT entries)
+         Reverse the slice (Redis stores newest-first, client needs oldest-first)
+         Send ONE frame: {"event": "HISTORY", "trades": [...]}
+
+Step 2:  Add client to manager.active_connections
+         (only now can live TRADE/DEPTH/CANCELED messages reach it)
+```
+
+Performing Step 1 *before* Step 2 eliminates the race condition where a live `TRADE` event could
+arrive while history was being sent, causing a gap between the last history entry and the first
+live update on the chart.
+
+#### `ConnectionManager`
+
+A plain Python list tracks all active `WebSocket` objects. All sends fire concurrently via
+`asyncio.gather()` so a slow or stalling client never delays delivery to the others:
+
+```python
+async def broadcast(self, message: str):
+    async def send_to(ws: WebSocket):
+        try:
+            await ws.send_text(message)
+        except Exception:
+            self.remove(ws)   # auto-evict broken connections
+
+    await asyncio.gather(*(send_to(ws) for ws in list(self.active_connections)))
+```
+
+Taking a snapshot of `self.active_connections` via `list(...)` before gathering prevents
+mutation-during-iteration errors when a client disconnects mid-broadcast.
+
+#### Redis Pub/Sub Listener
+
+A single background coroutine (`redis_listener`) is created at application startup via
+`asyncio.create_task()`. It uses `pubsub.get_message(timeout=1.0)` polling rather than
+`async for pubsub.listen()` to avoid a known asyncio generator re-entrancy bug in `redis.asyncio`
+(`RuntimeError: aclose(): asynchronous generator is already running`).
+
+```python
+message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+if message and message['type'] == 'message':
+    await manager.broadcast(message['data'])
+else:
+    await asyncio.sleep(0.005)   # yield to event loop; avoid busy spin
+```
+
+The `0.005 s` sleep on no-message keeps CPU near zero while still delivering messages with
+sub-5 ms additional latency.
+
+---
+
+## 4. End-to-End Data Flow
+
+### Path A — Synthetic Market Order
+
+```
+market_generator.py
+  1. calculate_next_price()   → new GBM S_t
+  2. generate_orders(S_t)     → list of BUY/SELL dicts
+  3. RPUSH incoming_orders    (one RPUSH per order)
+
+matching_engine.py
+  4. BLPOP incoming_orders    → wakes from sleep, pops oldest order
+  5. place_order()            → match_buy() or match_sell()
+  6. execute_trade()
+       ├── PUBLISH market_updates  {"event":"TRADE","price":...,"volume":...}
+       └── LPUSH trade_history     {"price":...,"volume":...,"ts":...}
+  7. broadcast_depth()
+       └── PUBLISH market_updates  {"event":"DEPTH","bids":[...],"asks":[...]}
+
+websocket_server.py
+  8. redis_listener() receives TRADE message
+  9. manager.broadcast(message['data'])
+ 10. Every connected WebSocket client receives the TRADE JSON frame
+```
+
+### Path B — Human Order via HTTP
+
+```
+Frontend (React)
+  1. POST /api/orders  {"side":"BUY","type":"LIMIT","price":150.50,"qty":10,...}
+
+api_gateway.py
+  2. Pydantic validates payload → 422 if invalid
+  3. Assigns order_id (UUID4) and timestamp
+  4. RPUSH incoming_orders  {"action":"PLACE","order_id":"...","side":"BUY",...}
+  5. Returns {"order_id":"...","timestamp":...}  to frontend
+
+(continues same as Path A from step 4 onwards)
+```
+
+### Path C — Cancel Order
+
+```
+Frontend (React)
+  1. DELETE /api/orders/{order_id}
+
+api_gateway.py
+  2. RPUSH incoming_orders  {"action":"CANCEL","order_id":"..."}
+
+matching_engine.py
+  3. BLPOP → process_order() → cancel_order(order_id)
+  4. Flags order_map[order_id]['status'] = "CANCELED"  (O(1))
+  5. PUBLISH market_updates  {"event":"CANCELED","order_id":"..."}
+  6. broadcast_depth()
+
+websocket_server.py
+  7. CANCELED frame forwarded to all clients
+Frontend updates the order's status badge to "CANCELED"
+```
+
+### Path D — New Browser Client Connecting
+
+```
+Browser
+  1. WebSocket connect to ws://localhost:8000/ws/market
+
+websocket_server.py
+  2. LRANGE trade_history 0 999   (newest-first from Redis)
+  3. Reverse slice → chronological order
+  4. Send {"event":"HISTORY","trades":[...up to 1000 entries...]}
+  5. Add to manager.active_connections
+  6. Client now receives all live TRADE / DEPTH / CANCELED events
+```
+
+---
+
+## 5. Redis Key Reference
+
+| Key | Type | Writer | Reader | Purpose |
+|---|---|---|---|---|
+| `incoming_orders` | List | `api_gateway`, `market_generator` | `matching_engine` (BLPOP) | Order work queue |
+| `market_updates` | Pub/Sub Channel | `matching_engine` (PUBLISH) | `websocket_server` (SUBSCRIBE) | Live event broadcast |
+| `trade_history` | List (ring buffer) | `matching_engine` (LPUSH + LTRIM) | `websocket_server` (LRANGE) | Historical trades for chart seeding |
+
+**Memory bounds**:
+- `incoming_orders`: unbounded in theory; in practice drains as fast as it fills because `BLPOP` is
+  always waiting. Under normal load it stays near-empty.
+- `trade_history`: hard-capped at `TRADE_HISTORY_CAP` (default 2000) entries via `LTRIM` after
+  every write. At ~80 trades/sec that is ~25 seconds of history.
+
+---
+
+## 6. Configuration & Environment Variables
+
+All four services load `backend/.env` at startup via `python-dotenv`. Copy `.env.example` to `.env`
+to override defaults.
+
+| Variable | Default | Used by |
+|---|---|---|
+| `REDIS_HOST` | `localhost` | All four services |
+| `REDIS_PORT` | `6379` | All four services |
+| `REDIS_DB` | `0` | All four services |
+| `REDIS_PUBSUB_CHANNEL` | `market_updates` | Engine (PUBLISH), Broadcaster (SUBSCRIBE) |
+| `DEFAULT_SYMBOL` | `SYNTH` | Gateway, Generator |
+| `GATEWAY_PORT` | `8080` | API Gateway |
+| `BROADCASTER_PORT` | `8000` | WebSocket Broadcaster |
+| `WS_HISTORY_LIMIT` | `1000` | Broadcaster (max trades sent to new client) |
+| `TRADE_HISTORY_CAP` | `2000` | Engine (max entries in `trade_history` list) |
+| `ORDER_BOOK_DEPTH` | `10` | Engine (price levels per side in DEPTH event) |
+| `MARKET_INITIAL_PRICE` | `150.0` | Generator (S₀) |
+| `MARKET_MU` | `0.00005` | Generator (GBM drift μ) |
+| `MARKET_SIGMA` | `0.0015` | Generator (GBM volatility σ) |
+| `MARKET_TICK_S` | `0.1` | Generator (sleep between ticks, seconds) |
+
+---
+
+## 7. Startup Order & Dependency Rules
+
+```
+1. redis-server                      # must be reachable before anything else
+2. python3 backend/matching_engine.py    # must be consuming the queue BEFORE orders are pushed
+3. python3 backend/market_generator.py  # start pushing orders only after engine is consuming
+4. python3 backend/websocket_server.py  # subscribe to Pub/Sub channel
+5. python3 backend/api_gateway.py       # open HTTP API to external clients
+```
+
+**Why engine before generator?**  
+If the generator starts first, it may push hundreds of orders into `incoming_orders` before the
+engine connects. Those orders will eventually process correctly (BLPOP is durable), but the initial
+burst can create an artificially large backlog and trigger memory warnings.
+Starting the engine first means `BLPOP` is already waiting the instant the first order arrives.
+
+**Why Redis first?**  
+All four services attempt a Redis connection at startup. `market_generator.py` explicitly calls
+`redis_client.ping()` and exits with an error if Redis is unreachable. The others will crash on
+their first Redis operation. Redis must be healthy before any Python process starts.
+
+---
+
+## 8. Known Edge Cases & Design Decisions
+
+### Market Order Partial Fills
+
+If a `MARKET` order cannot be fully filled (e.g., not enough liquidity on the opposite side), the
+unfilled remainder is silently dropped — it is never added to the resting book. This mirrors standard
+exchange behavior. A log line is emitted: `"Market Buy partially filled. Remaining N canceled."`
+
+### Lazy-Deleted Order Accumulation
+
+Canceled orders remain as ghost entries inside their price-level deques until the matching loop
+encounters them. Under high-frequency cancel traffic, stale entries can accumulate in the book and
+slow down the matching loop for that price level. A background garbage collection routine (not yet
+implemented) should periodically walk the book and prune zero-quantity and canceled entries.
+
+### Single-Threaded Engine
+
+`matching_engine.py` runs in a single OS thread with no asyncio. This is intentional — it eliminates
+all locking complexity and makes the order book state entirely deterministic. The Redis queue acts as
+the serialization point; producers can be multi-threaded/async, but the engine processes one order
+at a time in strict FIFO order.
+
+### `trade_history` Chronological Direction
+
+`LPUSH` always prepends, so `trade_history[0]` is always the **most recent** trade.
+`LRANGE trade_history 0 N` therefore returns trades newest-first.
+The broadcaster reverses this slice before sending so the React chart receives trades in
+chronological (oldest-first) order for correct OHLCV aggregation.
+Any code reading `trade_history` directly from Redis must account for this reversal.

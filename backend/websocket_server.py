@@ -38,12 +38,17 @@ class ConnectionManager:
             logging.info(f"Client left broadcast pool. Total: {len(self.active_connections)}")
 
     async def broadcast(self, message: str):
-        for connection in list(self.active_connections):
+        if not self.active_connections:
+            return
+
+        async def send_to(ws: WebSocket):
             try:
-                await connection.send_text(message)
+                await ws.send_text(message)
             except Exception as e:
                 logging.error(f"Broadcast failed for a client: {e}")
-                self.remove(connection)
+                self.remove(ws)
+
+        await asyncio.gather(*(send_to(ws) for ws in list(self.active_connections)))
 
 
 manager = ConnectionManager()

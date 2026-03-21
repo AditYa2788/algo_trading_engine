@@ -59,6 +59,7 @@ function NoDataOverlay() {
 export function CandlestickChart() {
   const { lastTrade, historyTrades } = useMarket();
   const [intervalSec, setIntervalSec] = useState<1 | 5>(1);
+  const [totalTrades, setTotalTrades] = useState(0);
   const candle = useCandleAggregator(lastTrade, intervalSec);
 
   const containerRef   = useRef<HTMLDivElement>(null);
@@ -68,6 +69,10 @@ export function CandlestickChart() {
   // Keep latest candle in a ref so we can re-apply it after seeding history
   const candleRef      = useRef(candle);
   useEffect(() => { candleRef.current = candle; }, [candle]);
+
+  // Persistent buffer of ALL raw trades: initial history + every live tick.
+  // This is the single source of truth for re-aggregation on interval switches.
+  const allTradesRef = useRef<HistoryTradeEntry[]>([]);
 
   // ── Initialise chart once ────────────────────────────────────────────────
   useEffect(() => {
@@ -120,29 +125,56 @@ export function CandlestickChart() {
     };
   }, []);
 
-  // ── Seed chart whenever history arrives OR interval changes ──────────────
-  // Both triggers use the same logic: re-aggregate from raw history and call
-  // setData() so the entire visible range is populated, then re-apply any
-  // in-progress live candle so there's no gap.
+  // ── Effect 1: Seed the trade buffer when the HISTORY frame arrives ───────
+  // Must be defined before Effect 3 so allTradesRef is populated first when
+  // both fire in the same render (React runs effects in definition order).
   useEffect(() => {
-    if (!seriesRef.current || !historyTrades) return;
+    if (!historyTrades) return;
+    allTradesRef.current = [...historyTrades];
+    setTotalTrades(historyTrades.length);
+    chartLog.info(`Trade buffer seeded with ${historyTrades.length} historical trades`);
+  }, [historyTrades]);
 
-    const candles = aggregateToCandles(historyTrades, intervalSec);
+  // ── Effect 2: Append every live trade to the persistent buffer ───────────
+  // This keeps allTradesRef up-to-date so interval switches always include
+  // every trade seen since the page loaded, not just the initial history.
+  useEffect(() => {
+    if (!lastTrade) return;
+    allTradesRef.current.push({
+      price:  lastTrade.price,
+      volume: lastTrade.volume,
+      ts:     Date.now() / 1000,
+    });
+    setTotalTrades(allTradesRef.current.length);
+  }, [lastTrade]);
+
+  // ── Effect 3: Re-aggregate from the full buffer and repaint the chart ────
+  // Fires when history first arrives (so the chart populates on connect) AND
+  // when the interval selector changes (so ALL accumulated trades are used,
+  // not just the frozen initial snapshot).
+  useEffect(() => {
+    if (!seriesRef.current || allTradesRef.current.length === 0) return;
+
+    const candles = aggregateToCandles(allTradesRef.current, intervalSec);
     seriesRef.current.setData(candles as CandlestickData<UTCTimestamp>[]);
     updateCountRef.current = candles.length;
-    chartLog.info(`Seeded ${candles.length} historical candles (${intervalSec}s interval)`);
+    chartLog.info(
+      `Redrawn: ${candles.length} candles (${intervalSec}s) ` +
+      `from ${allTradesRef.current.length} total trades`,
+    );
 
-    // Re-apply the live in-progress candle so the chart is current to now
+    // Re-apply the in-progress live candle so there is no gap between the
+    // seeded history and the current tick.
     if (candleRef.current) {
       try {
         seriesRef.current.update(candleRef.current as CandlestickData<UTCTimestamp>);
       } catch {
-        // candle may be older than last history candle on first load — ignore
+        // candle timestamp may predate the last seeded candle — safe to ignore
       }
     }
   }, [historyTrades, intervalSec]);
 
-  // ── Push live candle tick to series ─────────────────────────────────────
+  // ── Effect 4: Push each live candle tick to the chart series ─────────────
   useEffect(() => {
     if (!seriesRef.current || !candle) return;
     try {
@@ -157,7 +189,7 @@ export function CandlestickChart() {
     }
   }, [candle]);
 
-  const hasData = !!historyTrades || !!candle;
+  const hasData = totalTrades > 0 || !!candle;
 
   return (
     <div className="flex flex-col w-full h-full">
@@ -188,9 +220,9 @@ export function CandlestickChart() {
             </button>
           );
         })}
-        {historyTrades && (
+        {totalTrades > 0 && (
           <span className="ml-auto text-xs font-mono" style={{ color: theme.text.muted }}>
-            {historyTrades.length} trades loaded
+            {totalTrades} trades
           </span>
         )}
       </div>

@@ -8,6 +8,7 @@ import {
 } from 'react';
 import type { ReactNode } from 'react';
 import type {
+  CancelEvent,
   ConnectionStatus,
   DepthEvent,
   MarketEvent,
@@ -40,6 +41,7 @@ interface MarketContextValue {
   status: ConnectionStatus;
   lastTrade: TradeEvent | null;
   depth: DepthEvent | null;
+  lastCanceled: CancelEvent | null;
   error: string | null;
   testMode: boolean;
 }
@@ -84,7 +86,7 @@ function TestMarketProvider({ children }: { children: ReactNode }) {
 
   return (
     <MarketContext.Provider
-      value={{ status: 'connected', lastTrade, depth: null, error: null, testMode: true }}
+      value={{ status: 'connected', lastTrade, depth: null, lastCanceled: null, error: null, testMode: true }}
     >
       {children}
     </MarketContext.Provider>
@@ -99,6 +101,7 @@ function LiveMarketProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
   const [lastTrade, setLastTrade] = useState<TradeEvent | null>(null);
   const [depth, setDepth] = useState<DepthEvent | null>(null);
+  const [lastCanceled, setLastCanceled] = useState<CancelEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const wsRef         = useRef<WebSocket | null>(null);
@@ -149,6 +152,7 @@ function LiveMarketProvider({ children }: { children: ReactNode }) {
           setDepth(payload);
         } else if (payload.event === 'CANCELED') {
           wsLog.debug(`msg #${msgCountRef.current} CANCELED`, payload.order_id);
+          setLastCanceled(payload);
         } else {
           wsLog.warn(`msg #${msgCountRef.current} unknown event`, ev.data);
         }
@@ -204,7 +208,7 @@ function LiveMarketProvider({ children }: { children: ReactNode }) {
   }, [connect]);
 
   return (
-    <MarketContext.Provider value={{ status, lastTrade, depth, error, testMode: false }}>
+    <MarketContext.Provider value={{ status, lastTrade, depth, lastCanceled, error, testMode: false }}>
       {children}
     </MarketContext.Provider>
   );

@@ -3,6 +3,7 @@ import uuid
 import json
 import logging
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 from typing import Optional
 import redis.asyncio as redis
@@ -10,6 +11,13 @@ import redis.asyncio as redis
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | GATEWAY | %(message)s")
 
 app = FastAPI(title="NextBull Synthetic API Gateway")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 redis_client = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
 
 # --- ROBUST PYDANTIC VALIDATION ---

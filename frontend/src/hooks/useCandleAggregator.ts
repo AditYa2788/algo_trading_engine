@@ -3,30 +3,33 @@ import type { CandlestickData, UTCTimestamp } from 'lightweight-charts';
 import type { TradeEvent } from '../types/market';
 import { candleLog } from '../utils/logger';
 
-/**
- * Aggregates incoming TRADE events into 1-second OHLCV candlestick bars.
- *
- * Returns the live in-progress candle on every trade tick. The chart component
- * calls `series.update(candle)` on each change; lightweight-charts internally
- * retains all closed candles so we never need to manage history here.
- */
 export function useCandleAggregator(
   lastTrade: TradeEvent | null,
+  intervalSec: 1 | 5 = 1,
 ): CandlestickData<UTCTimestamp> | null {
-  const currentRef = useRef<CandlestickData<UTCTimestamp> | null>(null);
+  const currentRef    = useRef<CandlestickData<UTCTimestamp> | null>(null);
   const candleCountRef = useRef(0);
 
   const [displayCandle, setDisplayCandle] =
     useState<CandlestickData<UTCTimestamp> | null>(null);
 
+  // Reset aggregator state whenever the interval changes
+  useEffect(() => {
+    currentRef.current   = null;
+    candleCountRef.current = 0;
+    setDisplayCandle(null);
+  }, [intervalSec]);
+
   useEffect(() => {
     if (!lastTrade) return;
 
-    const bucketTime = Math.floor(Date.now() / 1000) as UTCTimestamp;
+    // Round down to the nearest bucket boundary
+    const bucketTime = (
+      Math.floor(Date.now() / (intervalSec * 1000)) * intervalSec
+    ) as UTCTimestamp;
     const { price } = lastTrade;
 
     if (!currentRef.current || currentRef.current.time !== bucketTime) {
-      // Log the closing candle before starting a new one
       if (currentRef.current) {
         const c = currentRef.current;
         candleLog.info(
@@ -35,22 +38,20 @@ export function useCandleAggregator(
         );
       }
 
-      // New 1-second bucket — open a fresh candle
       candleCountRef.current += 1;
       currentRef.current = {
         time: bucketTime,
-        open: price,
-        high: price,
-        low: price,
+        open:  price,
+        high:  price,
+        low:   price,
         close: price,
       };
       candleLog.info(
         `Candle #${candleCountRef.current} opened`,
         `@ $${price}`,
-        `(t=${bucketTime})`,
+        `(t=${bucketTime}, interval=${intervalSec}s)`,
       );
     } else {
-      // Same bucket — update the live candle in place
       currentRef.current = {
         ...currentRef.current,
         high:  Math.max(currentRef.current.high, price),
@@ -65,7 +66,7 @@ export function useCandleAggregator(
     }
 
     setDisplayCandle({ ...currentRef.current });
-  }, [lastTrade]);
+  }, [lastTrade, intervalSec]);
 
   return displayCandle;
 }

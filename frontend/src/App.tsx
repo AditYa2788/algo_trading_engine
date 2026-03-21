@@ -1,20 +1,23 @@
 import { MarketProvider, useMarket } from './context/MarketContext';
+import { OrderProvider } from './context/OrderContext';
 import { CandlestickChart } from './components/CandlestickChart';
+import { OrderBook } from './components/OrderBook';
+import { OrderPanel } from './components/OrderPanel';
 import { theme } from './theme';
 import type { ConnectionStatus } from './types/market';
 
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
-  connecting: 'Connecting…',
-  connected: 'Live',
+  connecting:   'Connecting…',
+  connected:    'Live',
   disconnected: 'Disconnected',
-  error: 'Error',
+  error:        'Error',
 };
 
 const STATUS_COLOR: Record<ConnectionStatus, string> = {
-  connecting: theme.status.connecting,
-  connected: theme.status.connected,
+  connecting:   theme.status.connecting,
+  connected:    theme.status.connected,
   disconnected: theme.status.disconnected,
-  error: theme.status.disconnected,
+  error:        theme.status.disconnected,
 };
 
 function StatusDot({ status }: { status: ConnectionStatus }) {
@@ -45,7 +48,7 @@ function TopBar() {
       className="flex items-center justify-between px-4 h-10 shrink-0 border-b"
       style={{ backgroundColor: theme.bg.secondary, borderColor: theme.border }}
     >
-      {/* Left — brand + optional test badge */}
+      {/* Brand */}
       <div className="flex items-center gap-3">
         <span
           className="font-bold text-sm tracking-widest uppercase"
@@ -63,9 +66,9 @@ function TopBar() {
           <span
             className="text-xs font-mono px-2 py-0.5 rounded border animate-pulse"
             style={{
-              color: theme.status.connecting,
-              borderColor: theme.status.connecting,
-              backgroundColor: 'rgba(210, 153, 34, 0.08)',
+              color:           theme.status.connecting,
+              borderColor:     theme.status.connecting,
+              backgroundColor: 'rgba(210,153,34,0.08)',
             }}
           >
             TEST MODE
@@ -73,7 +76,7 @@ function TopBar() {
         )}
       </div>
 
-      {/* Center — last price */}
+      {/* Last trade price */}
       <div className="flex items-center gap-2">
         {lastTrade && (
           <span
@@ -90,7 +93,7 @@ function TopBar() {
         )}
       </div>
 
-      {/* Right — reconnect message + status dot */}
+      {/* Connection status */}
       <div className="flex items-center gap-2">
         {error && status !== 'connected' && (
           <span className="text-xs truncate max-w-48" style={{ color: theme.status.connecting }}>
@@ -114,14 +117,40 @@ function TradingTerminal() {
     >
       <TopBar />
 
-      {/* min-h-0 is required on flex children so h-full propagates correctly */}
-      <main className="flex-1 min-h-0 p-3">
+      <main
+        className="flex gap-2 p-2"
+        style={{ height: 'calc(100vh - 40px)' }}
+      >
+        {/* ── Left: chart (narrower) ── */}
         <div
-          className="w-full h-full rounded-lg overflow-hidden border"
-          style={{ borderColor: theme.border }}
+          className="rounded-lg overflow-hidden border"
+          style={{ borderColor: theme.border, flex: '3 1 0', minWidth: 0 }}
         >
           <CandlestickChart />
         </div>
+
+        {/* ── Right panel ── */}
+        <div
+          className="flex flex-col gap-2 shrink-0"
+          style={{ width: '340px' }}
+        >
+          {/* Top-right: market order book */}
+          <div
+            className="rounded-lg overflow-hidden border"
+            style={{ borderColor: theme.border, flex: '1 1 0', minHeight: 0 }}
+          >
+            <OrderBook />
+          </div>
+
+          {/* Bottom-right: place order + my orders */}
+          <div
+            className="rounded-lg overflow-hidden border"
+            style={{ borderColor: theme.border, flex: '1.4 1 0', minHeight: 0 }}
+          >
+            <OrderPanel />
+          </div>
+        </div>
+
       </main>
     </div>
   );
@@ -130,7 +159,9 @@ function TradingTerminal() {
 export default function App() {
   return (
     <MarketProvider>
-      <TradingTerminal />
+      <OrderProvider>
+        <TradingTerminal />
+      </OrderProvider>
     </MarketProvider>
   );
 }

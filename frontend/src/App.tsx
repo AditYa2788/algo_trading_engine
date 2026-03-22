@@ -1,10 +1,16 @@
 import { useEffect } from 'react';
 import { useMarketStore } from './store/marketStore';
+import { useAuthStore } from './store/authStore';
 import { CandlestickChart } from './components/CandlestickChart';
 import { OrderBook } from './components/OrderBook';
 import { OrderPanel } from './components/OrderPanel';
+import { PortfolioWidget } from './components/PortfolioWidget';
+import { LoginPage } from './components/LoginPage';
 import { theme } from './theme';
 import type { ConnectionStatus } from './types/market';
+
+// Force portfolioStore to load its cross-store subscriptions at module init
+import './store/portfolioStore';
 
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
   connecting:   'Connecting…',
@@ -44,6 +50,8 @@ function TopBar() {
   const status   = useMarketStore((s) => s.status);
   const error    = useMarketStore((s) => s.error);
   const testMode = useMarketStore((s) => s.testMode);
+  const username = useAuthStore((s) => s.username);
+  const logout   = useAuthStore((s) => s.logout);
 
   return (
     <header
@@ -78,8 +86,8 @@ function TopBar() {
         )}
       </div>
 
-      {/* Connection status */}
-      <div className="flex items-center gap-2">
+      {/* Connection status + user */}
+      <div className="flex items-center gap-3">
         {error && status !== 'connected' && (
           <span className="text-xs truncate max-w-48" style={{ color: theme.status.connecting }}>
             {error}
@@ -89,6 +97,26 @@ function TopBar() {
         <span className="text-xs font-mono" style={{ color: STATUS_COLOR[status] }}>
           {STATUS_LABEL[status]}
         </span>
+        {username && (
+          <>
+            <span className="text-xs font-mono" style={{ color: theme.text.muted }}>|</span>
+            <span className="text-xs font-mono" style={{ color: theme.text.secondary }}>
+              {username}
+            </span>
+            <button
+              onClick={logout}
+              className="text-xs font-mono px-1.5 py-0.5 rounded transition-colors"
+              style={{
+                color:           theme.status.disconnected,
+                backgroundColor: theme.status.disconnected + '15',
+                border:          `1px solid ${theme.status.disconnected}40`,
+                cursor:          'pointer',
+              }}
+            >
+              Logout
+            </button>
+          </>
+        )}
       </div>
     </header>
   );
@@ -119,6 +147,15 @@ function TradingTerminal() {
           className="flex flex-col gap-2 shrink-0"
           style={{ width: '340px' }}
         >
+          {/* Portfolio */}
+          <div
+            className="rounded-lg overflow-hidden border shrink-0"
+            style={{ borderColor: theme.border }}
+          >
+            <PortfolioWidget />
+          </div>
+
+          {/* Order Book */}
           <div
             className="rounded-lg overflow-hidden border"
             style={{ borderColor: theme.border, flex: '1 1 0', minHeight: 0 }}
@@ -126,6 +163,7 @@ function TradingTerminal() {
             <OrderBook />
           </div>
 
+          {/* Order Panel */}
           <div
             className="rounded-lg overflow-hidden border"
             style={{ borderColor: theme.border, flex: '1.4 1 0', minHeight: 0 }}
@@ -139,14 +177,19 @@ function TradingTerminal() {
 }
 
 export default function App() {
-  // Initialise the WebSocket (or test-mode ticker) once on mount.
-  // No Provider wrappers needed — Zustand stores are module-level singletons.
-  const connect = useMarketStore((s) => s.connect);
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const connect     = useMarketStore((s) => s.connect);
 
+  // Connect to WebSocket only when authenticated (or in test mode)
   useEffect(() => {
+    if (!accessToken && !useMarketStore.getState().testMode) return;
     const disconnect = connect();
     return disconnect;
-  }, [connect]);
+  }, [connect, accessToken]);
+
+  if (!accessToken && !useMarketStore.getState().testMode) {
+    return <LoginPage />;
+  }
 
   return <TradingTerminal />;
 }

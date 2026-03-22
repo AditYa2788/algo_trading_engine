@@ -58,9 +58,26 @@ services:
       - "8080:8080"
     environment:
       - REDIS_HOST=redis
+      - JWT_SECRET=${JWT_SECRET:-synth-bull-dev-secret-change-in-prod}
     depends_on:
       redis:
         condition: service_healthy
+    restart: unless-stopped
+
+  # ── 4b. Portfolio Service ──────────────────────────────────────────────────────
+  portfolio:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_portfolio
+    command: python portfolio_service.py
+    environment:
+      - REDIS_HOST=redis
+    depends_on:
+      redis:
+        condition: service_healthy
+      engine:
+        condition: service_started
     restart: unless-stopped
 
   # ── 5. WebSocket Broadcaster ──────────────────────────────────────────────────

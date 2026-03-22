@@ -2,6 +2,9 @@ export interface TradeEvent {
   event: 'TRADE';
   price: number;
   volume: number;
+  buyer_id?: string;
+  seller_id?: string;
+  ts?: number;
 }
 
 export interface DepthEvent {
@@ -19,7 +22,7 @@ export interface CancelEvent {
 export interface HistoryTradeEntry {
   price: number;
   volume: number;
-  ts: number; // Unix timestamp (seconds, float)
+  ts: number;
 }
 
 export interface HistoryEvent {
@@ -31,8 +34,26 @@ export interface HistoryEvent {
 export interface FilledEvent {
   event: 'FILLED';
   order_id: string;
+  user_id?: string;
+  side?: string;
 }
 
-export type MarketEvent = TradeEvent | DepthEvent | CancelEvent | HistoryEvent | FilledEvent;
+/** Emitted by the portfolio service after updating a user's portfolio. */
+export interface PortfolioEvent {
+  event: 'PORTFOLIO';
+  user_id: string;
+  cash: number;
+  position: number;
+  avg_cost: number;
+  realized_pnl: number;
+}
+
+export type MarketEvent =
+  | TradeEvent
+  | DepthEvent
+  | CancelEvent
+  | HistoryEvent
+  | FilledEvent
+  | PortfolioEvent;
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';

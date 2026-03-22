@@ -1,21 +1,11 @@
 import { create } from 'zustand';
 import axios from 'axios';
 import { useMarketStore } from './marketStore';
+import { useAuthStore } from './authStore';
 import { orderLog } from '../utils/logger';
 
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8080';
 const SYMBOL  = import.meta.env.VITE_SYMBOL  ?? 'SYNTH';
-
-const USER_ID = (() => {
-  const key    = 'synth_user_id';
-  const stored = sessionStorage.getItem(key);
-  if (stored) return stored;
-  const id = `trader_${Math.random().toString(36).slice(2, 8)}`;
-  sessionStorage.setItem(key, id);
-  return id;
-})();
-
-orderLog.info(`Session user_id = ${USER_ID}`);
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -41,21 +31,8 @@ export interface PlaceOrderParams {
 }
 
 // ── Module-level hot-path buffers (NOT in Zustand state) ─────────────────────
-//
-// The engine runs in a separate process and publishes FILLED/CANCELED events
-// over Redis Pub/Sub → WebSocket. Because Redis pub/sub + WebSocket is often
-// FASTER than the HTTP round-trip back from the API gateway, the FILLED event
-// for a user order can arrive BEFORE axios.post() resolves.
-//
-// Keeping these as plain module-level Sets means:
-//  • Zero Zustand state updates for the ~80+/sec synthetic order fills
-//  • No React re-renders for events that don't belong to the user
-//  • O(1) lookup at every WebSocket message
 
-/** order_ids the engine has filled — populated even before the HTTP 201 arrives */
 const pendingFilledIds = new Set<string>();
-
-/** order_ids the user has placed this session — gate to skip synthetic fills */
 const userOrderIds = new Set<string>();
 
 // ── Store shape ───────────────────────────────────────────────────────────────
@@ -77,14 +54,8 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   placing:    false,
   placeError: null,
 
-  // ── Called on every FILLED WebSocket event (~80+/sec) ────────────────────
   _syncFilled: (order_id: string) => {
-    // Always buffer — the order may not be in the store yet (WS > HTTP race)
     pendingFilledIds.add(order_id);
-
-    // Gate: skip Zustand state update for synthetic orders entirely.
-    // Without this, 80+ set() calls/sec would clone the orders array and
-    // re-render every subscriber on every synthetic fill.
     if (!userOrderIds.has(order_id)) return;
 
     const inStore = get().orders.some((o) => o.order_id === order_id);
@@ -96,15 +67,12 @@ export const useOrderStore = create<OrderState>((set, get) => ({
         ),
       }));
     } else {
-      // Order not in store yet — buffered in pendingFilledIds.
-      // placeOrder() will pick it up when the HTTP response arrives.
       orderLog.info(`✔ FILLED buffered for order ${order_id} — HTTP 201 not yet received`);
     }
   },
 
-  // ── Called on every CANCELED WebSocket event ─────────────────────────────
   _syncCanceled: (order_id: string) => {
-    if (!userOrderIds.has(order_id)) return;   // not a user order — skip
+    if (!userOrderIds.has(order_id)) return;
 
     const inStore = get().orders.some((o) => o.order_id === order_id);
     if (inStore) {
@@ -119,16 +87,14 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     }
   },
 
-  // ── Place order ───────────────────────────────────────────────────────────
   placeOrder: async (params: PlaceOrderParams) => {
     set({ placing: true, placeError: null });
 
     const body = {
-      user_id: USER_ID,
-      symbol:  SYMBOL,
-      side:    params.side,
-      type:    params.type,
-      qty:     params.qty,
+      symbol: SYMBOL,
+      side:   params.side,
+      type:   params.type,
+      qty:    params.qty,
       ...(params.type === 'LIMIT' && params.price !== undefined
         ? { price: params.price }
         : {}),
@@ -149,14 +115,11 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       const { order_id, timestamp } = res.data;
       orderLog.info(`Gateway accepted → order_id=${order_id}`);
 
-      // Register as a user order BEFORE checking pendingFilledIds so that
-      // any concurrent _syncFilled call can now match against userOrderIds.
       userOrderIds.add(order_id);
 
-      // Race condition check: did the FILLED event beat the HTTP response?
       const alreadyFilled = pendingFilledIds.has(order_id);
       if (alreadyFilled) {
-        pendingFilledIds.delete(order_id);  // clean up buffer
+        pendingFilledIds.delete(order_id);
         orderLog.info(`[RACE] FILLED arrived before HTTP 201 for ${order_id} — born filled`);
       } else {
         orderLog.info(`[OK] order ${order_id} → active (FILLED not yet received)`);
@@ -185,7 +148,6 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     }
   },
 
-  // ── Cancel order ──────────────────────────────────────────────────────────
   cancelOrder: async (order_id: string) => {
     orderLog.info(`Canceling ${order_id} (optimistic)`);
 
@@ -222,7 +184,6 @@ useMarketStore.subscribe(
   (state) => state.lastFilled,
   (lastFilled) => {
     if (!lastFilled) return;
-    // Log only user-order hits to avoid spamming 80+/sec synthetic fills
     if (userOrderIds.has(lastFilled.order_id)) {
       orderLog.info(`[WS→sub] FILLED for USER order ${lastFilled.order_id}`);
     }

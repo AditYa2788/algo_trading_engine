@@ -107,7 +107,7 @@ service may emit additional shapes):
 | `DEPTH` | `bids[]`, `asks[]` | After every PLACE or CANCEL |
 | `CANCELED` | `order_id` | After a successful cancel |
 | `FILLED` | `order_id`, `user_id`, `side` | When a resting or taker order is fully filled |
-| `PORTFOLIO` | `user_id`, `cash`, `position`, `avg_cost`, `realized_pnl` | Full snapshot after a portfolio-affecting trade (see §3.5) |
+| `PORTFOLIO` | `user_id`, `cash`, `position`, `avg_cost`, `realized_pnl`, `held` | Full snapshot after a portfolio-affecting trade or hold change (see §3.5) |
 
 ### 2.3 `trade_history` — Redis List (Persistent Ring Buffer)
 
@@ -389,11 +389,17 @@ position flips. Synthetic generator traffic uses IDs outside this set, so those 
 with no Redis writes.
 
 **Redis**: Persists each snapshot to a **Hash** at `portfolio:{user_id}` with fields `cash`,
-`position`, `avg_cost`, `realized_pnl`.
+`position`, `avg_cost`, `realized_pnl`, `held`.
 
-**Pub/Sub**: After each update, publishes a **full** `PORTFOLIO` event (not a delta) back to
-`market_updates` so the broadcaster fans it out to WebSocket clients. `FILLED` events are informational
-for other consumers; portfolio math is driven off `TRADE` legs.
+**Cash Hold Release**: Also processes `FILLED` and `CANCELED` events. For each, reads
+`order_hold:{order_id}` (set by the API gateway on BUY LIMIT placement). If present,
+decrements `held` by the stored amount and deletes the key. This ensures reserved cash is
+freed when orders complete or are cancelled.
+
+**Pub/Sub**: After each update, publishes a **full** `PORTFOLIO` event (not a delta, includes
+`held`) back to `market_updates` so the broadcaster fans it out to WebSocket clients.
+Portfolio math (cash/position) is driven off `TRADE` legs; hold accounting is driven off
+`FILLED`/`CANCELED` events.
 
 **Implementation**: Synchronous `redis` client in a dedicated process — it does not participate in the
 matching engine's single-threaded execution model.
@@ -438,8 +444,11 @@ api_gateway.py
   3. JWT validated via Depends(get_current_user) → 401 if missing/invalid/expired
   4. Pydantic validates payload → 422 if invalid
   5. Assigns order_id (UUID4), timestamp, user_id from JWT sub
-  6. RPUSH incoming_orders  {"action":"PLACE","order_id":"...","user_id":"<from JWT>",...}
-  7. Returns {"order_id":"...","timestamp":...}  to frontend
+  6. BUY LIMIT orders: atomic Lua script checks (cash - held >= cost), then
+     HINCRBYFLOAT portfolio:{user_id} held +cost → 400 if insufficient
+     SET order_hold:{order_id} {"user_id","amount"} EX 86400
+  7. RPUSH incoming_orders  {"action":"PLACE","order_id":"...","user_id":"<from JWT>",...}
+  8. Returns {"order_id":"...","timestamp":...}  to frontend
 
 (continues same as Path A from step 4 onwards)
 ```
@@ -459,9 +468,13 @@ matching_engine.py
   5. PUBLISH market_updates  {"event":"CANCELED","order_id":"..."}
   6. broadcast_depth()
 
+portfolio_service.py
+  7. Reads order_hold:{order_id} → if exists, HINCRBYFLOAT held -(amount), DELETE key
+  8. Publishes PORTFOLIO event with updated held
+
 websocket_server.py
-  7. CANCELED frame forwarded to all clients
-Frontend updates the order's status badge to "CANCELED"
+  9. CANCELED + PORTFOLIO frames forwarded to all clients
+Frontend updates the order's status badge to "CANCELED" and releases held cash in UI
 ```
 
 ### Path D — New Browser Client Connecting

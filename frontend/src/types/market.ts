@@ -46,6 +46,7 @@ export interface PortfolioEvent {
   position: number;
   avg_cost: number;
   realized_pnl: number;
+  held: number;
 }
 
 export type MarketEvent =

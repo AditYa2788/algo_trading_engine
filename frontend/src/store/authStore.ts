@@ -10,7 +10,9 @@ export interface AuthState {
   username:    string | null;
   loggingIn:   boolean;
   loginError:  string | null;
+  ready:       boolean;
 
+  init:    () => Promise<void>;
   login:   (username: string, password: string) => Promise<boolean>;
   logout:  () => void;
   refresh: () => Promise<boolean>;
@@ -31,6 +33,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   username:    null,
   loggingIn:   false,
   loginError:  null,
+  ready:       false,
+
+  init: async () => {
+    const ok = await get().refresh();
+    if (ok) {
+      orderLog.info('Session restored from refresh cookie');
+    } else {
+      orderLog.info('No valid session — showing login');
+    }
+    set({ ready: true });
+  },
 
   login: async (username: string, password: string) => {
     set({ loggingIn: true, loginError: null });
@@ -89,7 +102,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 }));
 
-// Axios interceptor: attach Authorization header to all requests automatically
+// Axios interceptor: attach Authorization header to all requests
 axios.interceptors.request.use((config) => {
   const token = useAuthStore.getState().accessToken;
   if (token) {

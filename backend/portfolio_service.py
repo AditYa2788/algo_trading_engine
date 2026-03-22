@@ -3,14 +3,20 @@ Portfolio Service — subscribes to market_updates Pub/Sub and maintains
 per-user portfolio state in Redis.
 
 Listens for:
-  TRADE  — updates cash + position for buyer and seller (if known users)
-  FILLED — (informational, portfolio already updated per-trade)
+  TRADE    — updates cash + position for buyer and seller (if known users)
+  FILLED   — releases the cash hold placed when the order was accepted
+  CANCELED — releases the cash hold for the cancelled order
 
 Portfolio Redis key:  portfolio:{user_id}  (Hash)
   cash           float   remaining cash balance
   position       float   net units held (negative = short)
   avg_cost       float   volume-weighted average entry cost
   realized_pnl   float   cumulative realised P&L from closed positions
+  held           float   cash reserved for open BUY LIMIT orders
+
+Hold Redis key:  order_hold:{order_id}  (String, JSON)
+  {"user_id": "...", "amount": 1500.0}
+  Set by the API gateway on BUY LIMIT placement, released here.
 
 The service also publishes PORTFOLIO events back to market_updates so the
 broadcaster can forward them to the correct WebSocket client.
@@ -33,8 +39,6 @@ STARTING_CAPITAL     = float(os.getenv('STARTING_CAPITAL', '100000'))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | PORTFOLIO | %(message)s")
 
-# Known user_ids — must mirror what api_gateway.py defines.
-# Only trades involving these IDs will trigger portfolio updates.
 KNOWN_USERS = {
     "a1b2c3d4-demo-0001-0000-000000000001",
     "a1b2c3d4-judg-0002-0000-000000000002",
@@ -45,12 +49,13 @@ KNOWN_USERS = {
 def _get_portfolio(r, user_id):
     raw = r.hgetall(f"portfolio:{user_id}")
     if not raw:
-        return {"cash": STARTING_CAPITAL, "position": 0.0, "avg_cost": 0.0, "realized_pnl": 0.0}
+        return {"cash": STARTING_CAPITAL, "position": 0.0, "avg_cost": 0.0, "realized_pnl": 0.0, "held": 0.0}
     return {
         "cash":         float(raw.get("cash", STARTING_CAPITAL)),
         "position":     float(raw.get("position", 0)),
         "avg_cost":     float(raw.get("avg_cost", 0)),
         "realized_pnl": float(raw.get("realized_pnl", 0)),
+        "held":         float(raw.get("held", 0)),
     }
 
 
@@ -60,6 +65,7 @@ def _save_portfolio(r, user_id, p):
         "position":     str(round(p["position"], 4)),
         "avg_cost":     str(round(p["avg_cost"], 4)),
         "realized_pnl": str(round(p["realized_pnl"], 4)),
+        "held":         str(round(p["held"], 4)),
     })
 
 
@@ -71,7 +77,22 @@ def _publish_portfolio(r, user_id, p):
         "position":     round(p["position"], 4),
         "avg_cost":     round(p["avg_cost"], 4),
         "realized_pnl": round(p["realized_pnl"], 2),
+        "held":         round(p["held"], 2),
     }))
+
+
+def _release_hold(r, order_id):
+    """Read and delete order_hold:{order_id}, return (user_id, amount) or None."""
+    hold_key = f"order_hold:{order_id}"
+    raw = r.get(hold_key)
+    if not raw:
+        return None
+    r.delete(hold_key)
+    try:
+        data = json.loads(raw)
+        return data["user_id"], float(data["amount"])
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return None
 
 
 def apply_buy(p, price, qty):
@@ -82,15 +103,12 @@ def apply_buy(p, price, qty):
     new_pos = old_pos + qty
 
     if old_pos >= 0:
-        # Adding to long or opening new long — update avg cost
         old_value = p["avg_cost"] * old_pos
         p["avg_cost"] = (old_value + cost) / new_pos if new_pos != 0 else 0.0
     else:
-        # Covering a short — realise P&L at the difference
         cover_qty = min(qty, abs(old_pos))
         p["realized_pnl"] += (p["avg_cost"] - price) * cover_qty
         if new_pos > 0:
-            # Flipped from short to long — remainder starts a new long position
             p["avg_cost"] = price
         elif new_pos == 0:
             p["avg_cost"] = 0.0
@@ -106,11 +124,9 @@ def apply_sell(p, price, qty):
     new_pos = old_pos - qty
 
     if old_pos <= 0:
-        # Adding to short or opening new short — update avg cost
         old_value = abs(p["avg_cost"] * old_pos)
         p["avg_cost"] = (old_value + proceeds) / abs(new_pos) if new_pos != 0 else 0.0
     else:
-        # Closing a long — realise P&L
         close_qty = min(qty, old_pos)
         p["realized_pnl"] += (price - p["avg_cost"]) * close_qty
         if new_pos < 0:
@@ -121,11 +137,60 @@ def apply_sell(p, price, qty):
     p["position"] = new_pos
 
 
+def _handle_trade(r, payload):
+    price  = payload.get('price', 0)
+    volume = payload.get('volume', 0)
+    if price <= 0 or volume <= 0:
+        return
+
+    buyer_id  = payload.get('buyer_id', '')
+    seller_id = payload.get('seller_id', '')
+
+    if buyer_id in KNOWN_USERS:
+        p = _get_portfolio(r, buyer_id)
+        apply_buy(p, price, volume)
+        _save_portfolio(r, buyer_id, p)
+        _publish_portfolio(r, buyer_id, p)
+        logging.info(f"BUY  {volume}@${price:.2f} → {buyer_id[:12]}… cash=${p['cash']:.2f} pos={p['position']}")
+
+    if seller_id in KNOWN_USERS:
+        p = _get_portfolio(r, seller_id)
+        apply_sell(p, price, volume)
+        _save_portfolio(r, seller_id, p)
+        _publish_portfolio(r, seller_id, p)
+        logging.info(f"SELL {volume}@${price:.2f} → {seller_id[:12]}… cash=${p['cash']:.2f} pos={p['position']}")
+
+
+def _handle_hold_release(r, payload, event_type):
+    """Release cash hold on FILLED or CANCELED."""
+    order_id = payload.get('order_id')
+    if not order_id:
+        return
+
+    result = _release_hold(r, order_id)
+    if not result:
+        return
+
+    user_id, amount = result
+    if user_id not in KNOWN_USERS:
+        return
+
+    pkey = f"portfolio:{user_id}"
+    r.hincrbyfloat(pkey, "held", -amount)
+    held_now = float(r.hget(pkey, "held") or "0")
+    if held_now < 0:
+        r.hset(pkey, "held", "0")
+
+    p = _get_portfolio(r, user_id)
+    _publish_portfolio(r, user_id, p)
+    logging.info(f"{event_type} hold release ${amount:.2f} for order {order_id[:12]}… → held=${p['held']:.2f}")
+
+
 def run():
     r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
     pubsub = r.pubsub()
     pubsub.subscribe(REDIS_PUBSUB_CHANNEL)
-    logging.info(f"Subscribed to '{REDIS_PUBSUB_CHANNEL}' — watching for TRADE events with known user_ids")
+    logging.info(f"Subscribed to '{REDIS_PUBSUB_CHANNEL}' — watching TRADE/FILLED/CANCELED events")
 
     for message in pubsub.listen():
         if message['type'] != 'message':
@@ -136,32 +201,14 @@ def run():
         except (json.JSONDecodeError, TypeError):
             continue
 
-        if payload.get('event') != 'TRADE':
-            continue
+        event = payload.get('event')
 
-        price  = payload.get('price', 0)
-        volume = payload.get('volume', 0)
-        if price <= 0 or volume <= 0:
-            continue
-
-        buyer_id  = payload.get('buyer_id', '')
-        seller_id = payload.get('seller_id', '')
-
-        # Process buyer portfolio
-        if buyer_id in KNOWN_USERS:
-            p = _get_portfolio(r, buyer_id)
-            apply_buy(p, price, volume)
-            _save_portfolio(r, buyer_id, p)
-            _publish_portfolio(r, buyer_id, p)
-            logging.info(f"BUY  {volume}@${price:.2f} → {buyer_id[:12]}… cash=${p['cash']:.2f} pos={p['position']}")
-
-        # Process seller portfolio
-        if seller_id in KNOWN_USERS:
-            p = _get_portfolio(r, seller_id)
-            apply_sell(p, price, volume)
-            _save_portfolio(r, seller_id, p)
-            _publish_portfolio(r, seller_id, p)
-            logging.info(f"SELL {volume}@${price:.2f} → {seller_id[:12]}… cash=${p['cash']:.2f} pos={p['position']}")
+        if event == 'TRADE':
+            _handle_trade(r, payload)
+        elif event == 'FILLED':
+            _handle_hold_release(r, payload, 'FILLED')
+        elif event == 'CANCELED':
+            _handle_hold_release(r, payload, 'CANCELED')
 
 
 if __name__ == "__main__":

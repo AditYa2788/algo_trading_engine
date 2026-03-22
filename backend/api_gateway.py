@@ -110,6 +110,7 @@ async def login(body: LoginRequest, response: Response):
     await redis_client.hsetnx(pkey, "position",     "0")
     await redis_client.hsetnx(pkey, "avg_cost",     "0")
     await redis_client.hsetnx(pkey, "realized_pnl", "0")
+    await redis_client.hsetnx(pkey, "held",         "0")
 
     # Set refresh token as httpOnly cookie
     response.set_cookie(
@@ -152,6 +153,7 @@ async def me(user: dict = Depends(get_current_user)):
         "position":     float(raw.get("position", 0)),
         "avg_cost":     float(raw.get("avg_cost", 0)),
         "realized_pnl": float(raw.get("realized_pnl", 0)),
+        "held":         float(raw.get("held", 0)),
     }
 
     return {
@@ -179,11 +181,34 @@ class OrderRequest(BaseModel):
 
 # ── Order endpoints (protected) ──────────────────────────────────────────────
 
+HOLD_SCRIPT = """
+local cash = tonumber(redis.call('HGET', KEYS[1], 'cash') or '0')
+local held = tonumber(redis.call('HGET', KEYS[1], 'held') or '0')
+local cost = tonumber(ARGV[1])
+if cash - held < cost then
+    return 0
+end
+redis.call('HINCRBYFLOAT', KEYS[1], 'held', cost)
+return 1
+"""
+
 @app.post("/api/orders", status_code=201)
 async def place_order(order: OrderRequest, user: dict = Depends(get_current_user)):
     user_id   = user["sub"]
     order_id  = str(uuid.uuid4())
     timestamp = time.time()
+    pkey      = f"portfolio:{user_id}"
+
+    hold_amount = 0.0
+    if order.side == "BUY" and order.type == "LIMIT" and order.price:
+        hold_amount = round(order.price * order.qty, 4)
+        ok = await redis_client.eval(HOLD_SCRIPT, 1, pkey, str(hold_amount))
+        if not ok:
+            raise HTTPException(status_code=400, detail="Insufficient available cash for this order")
+        await redis_client.set(f"order_hold:{order_id}", json.dumps({
+            "user_id": user_id, "amount": hold_amount,
+        }), ex=86400)
+        logging.info(f"Held ${hold_amount:.2f} for BUY LIMIT {order_id}")
 
     engine_payload = {
         "action":    "PLACE",
@@ -202,6 +227,9 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
         await redis_client.rpush('incoming_orders', json.dumps(engine_payload))
         logging.info(f"Queued {order.side} {order.type} order {order_id} for user {user_id}")
     except Exception as e:
+        if hold_amount > 0:
+            await redis_client.hincrbyfloat(pkey, "held", -hold_amount)
+            await redis_client.delete(f"order_hold:{order_id}")
         logging.error(f"Redis queue failed: {e}")
         raise HTTPException(status_code=500, detail="Internal message broker error.")
 

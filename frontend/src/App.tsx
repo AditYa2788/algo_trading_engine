@@ -177,7 +177,12 @@ function TradingTerminal() {
 
 export default function App() {
   const accessToken = useAuthStore((s) => s.accessToken);
+  const ready       = useAuthStore((s) => s.ready);
+  const init        = useAuthStore((s) => s.init);
   const connect     = useMarketStore((s) => s.connect);
+
+  // On first mount, try to restore the session from the refresh cookie
+  useEffect(() => { init(); }, [init]);
 
   // Connect to WebSocket only when authenticated (or in test mode)
   useEffect(() => {
@@ -186,7 +191,22 @@ export default function App() {
     return disconnect;
   }, [connect, accessToken]);
 
-  if (!accessToken && !useMarketStore.getState().testMode) {
+  const isTestMode = useMarketStore.getState().testMode;
+
+  if (!ready && !isTestMode) {
+    return (
+      <div
+        className="flex items-center justify-center w-full h-screen"
+        style={{ backgroundColor: theme.bg.primary }}
+      >
+        <span className="text-sm font-mono animate-pulse" style={{ color: theme.text.muted }}>
+          Restoring session…
+        </span>
+      </div>
+    );
+  }
+
+  if (!accessToken && !isTestMode) {
     return <LoginPage />;
   }
 

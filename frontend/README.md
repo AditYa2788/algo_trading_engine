@@ -189,14 +189,20 @@ Owns JWT access state and login lifecycle. The access token lives **only in Java
 | `username` | `string \| null` | Display name after login |
 | `loggingIn` | `boolean` | True while `POST /auth/login` is in-flight |
 | `loginError` | `string \| null` | Last login failure message |
+| `ready` | `boolean` | Flips to `true` after the initial `refresh()` attempt on page load |
 
 **Actions:**
 
 | Action | Behaviour |
 |---|---|
+| `init()` | Called once on App mount. Tries `refresh()` via httpOnly cookie — restores session silently on page reload. Sets `ready = true` when done (success or failure). |
 | `login(username, password)` | `POST /auth/login` (credentials via cookie where applicable); stores token and profile on success |
 | `logout()` | Clears token and user fields |
 | `refresh()` | `POST /auth/refresh`; updates token (and decoded claims) on success |
+
+**Session restore**: On page load, `App.tsx` calls `init()` which attempts `refresh()`. While
+`ready` is `false`, a "Restoring session…" spinner is shown instead of the login page. This
+prevents the login form from flashing briefly before the refresh cookie is checked.
 
 **Axios interceptors** (defined at module level in `authStore.ts`, after the store — no React
 components involved):
@@ -210,18 +216,22 @@ components involved):
 
 ### 3.4 Portfolio Store (`portfolioStore.ts`)
 
-Owns the user's portfolio snapshot (cash, position, cost basis, realised P&L) and keeps it in
-sync with the backend.
+Owns the user's portfolio snapshot (cash, position, cost basis, realised P&L, reserved cash) and
+keeps it in sync with the backend.
 
 **State shape:**
 
 | Field | Type | Description |
 |---|---|---|
-| `cash` | `number` | Account cash |
+| `cash` | `number` | Total account cash (after executed trades) |
+| `held` | `number` | Cash reserved for open BUY LIMIT orders |
 | `position` | `number` | Signed position size |
 | `avgCost` | `number` | Average entry price |
 | `realizedPnl` | `number` | Realised P&L |
 | `loaded` | `boolean` | True after a successful API seed or a `PORTFOLIO` WS update |
+
+**Available cash** = `cash - held`. Displayed in `PortfolioWidget` as "Available". When `held > 0`,
+a separate "Reserved" row is shown in amber.
 
 **Actions:**
 
@@ -282,7 +292,7 @@ ws.onmessage → JSON.parse(ev.data) as MarketEvent
 | `DEPTH` | `bids: [price,qty][]`, `asks: [price,qty][]` | `OrderBook` |
 | `CANCELED` | `order_id` | `orderStore._syncCanceled` via subscription |
 | `FILLED` | `order_id` | `orderStore._syncFilled` via subscription |
-| `PORTFOLIO` | `user_id`, `cash`, `position`, `avg_cost`, `realized_pnl` | `portfolioStore._sync` via subscription (filtered by `userId`) |
+| `PORTFOLIO` | `user_id`, `cash`, `position`, `avg_cost`, `realized_pnl`, `held` | `portfolioStore._sync` via subscription (filtered by `userId`) |
 
 `PortfolioEvent` is the typed interface for `PORTFOLIO` messages.
 
@@ -392,11 +402,12 @@ calls `authStore.login(username, password)`; on success the parent `App` re-rend
 
 ### 5.6 PortfolioWidget
 
-**Store subscriptions:** `cash`, `position`, `avgCost`, `realizedPnl` from `portfolioStore`;
+**Store subscriptions:** `cash`, `held`, `position`, `avgCost`, `realizedPnl` from `portfolioStore`;
 `lastTrade` from `marketStore` (mark price).
 
-Displays **Cash**, **Position**, **Avg Cost**, **Realised P&L**, **Unrealised P&L** (mark-to-market
-from `lastTrade.price` vs `avgCost` and `position`), and **Total P&L** (realised + unrealised).
+Displays **Cash**, **Available** (`cash - held`), **Reserved** (only if `held > 0`, amber colour),
+**Position**, **Avg Cost**, **Realised P&L**, **Unrealised P&L** (mark-to-market from
+`lastTrade.price` vs `avgCost` and `position`), and **Total P&L** (realised + unrealised).
 Positive values use the bull (green) chart colour; negative values use the bear (red) colour. Shows a
 **Mark** price when `lastTrade` is available.
 

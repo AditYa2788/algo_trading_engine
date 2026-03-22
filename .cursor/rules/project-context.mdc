@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Project Synthetic-Bull — Agent Context
 
-Four Python microservices communicate through Redis. A React/Zustand frontend renders the live
+Five Python microservices communicate through Redis. A React/Zustand frontend renders the live
 terminal. Full docs in `AGENTS.md`, `backend/README.md`, `frontend/README.md`.
 
 ## Architecture
@@ -14,10 +14,10 @@ terminal. Full docs in `AGENTS.md`, `backend/README.md`, `frontend/README.md`.
 Generator + Gateway → Redis List (incoming_orders) → Matching Engine
                                                             │
                                           Redis Pub/Sub (market_updates)
-                                                            │
-                                          WebSocket Broadcaster (:8000)
-                                                            │
-                                          React Terminal (:5173)
+                                                     ┌──────┴──────┐
+                                              Portfolio Service   WS Broadcaster (:8000)
+                                                                        │
+                                                               React Terminal (:5173)
 ```
 
 ## Critical Constraints
@@ -40,15 +40,27 @@ Generator + Gateway → Redis List (incoming_orders) → Matching Engine
 
 ### Redis Keys
 - `incoming_orders` — List, RPUSH by producers, BLPOP by engine
-- `market_updates` — Pub/Sub channel, PUBLISH by engine, SUBSCRIBE by broadcaster
+- `market_updates` — Pub/Sub channel, PUBLISH by engine+portfolio_service, SUBSCRIBE by broadcaster+portfolio_service
 - `trade_history` — List capped at 2000, LPUSH+LTRIM by engine, LRANGE by broadcaster on connect
+- `portfolio:{user_id}` — Hash (cash, position, avg_cost, realized_pnl, held)
+- `order_hold:{order_id}` — String JSON (user_id, amount), TTL 24h, set by gateway, released by portfolio_service
+
+### Authentication & Portfolio
+- JWT access token (15 min, JS memory) + refresh token (7 day, httpOnly cookie path=/auth)
+- `authStore.init()` on App mount tries `refresh()` — silent session restore on page reload
+- Cash hold: BUY LIMIT orders reserve cash atomically (Lua script), released on FILLED/CANCELED
+- Portfolio service processes TRADE (cash/position), FILLED/CANCELED (hold release)
 
 ### WebSocket Events
-`HISTORY` | `TRADE` | `DEPTH` | `FILLED` | `CANCELED` — all carry `{ "event": "<TYPE>", ...fields }`
+`HISTORY` | `TRADE` | `DEPTH` | `FILLED` | `CANCELED` | `PORTFOLIO` — all carry `{ "event": "<TYPE>", ...fields }`
 
 ## Key Files
 - `backend/matching_engine.py` — LOB, STP, `_publish_filled`, `execute_trade`
+- `backend/api_gateway.py` — JWT auth, cash hold (HOLD_SCRIPT Lua), order endpoints
+- `backend/portfolio_service.py` — TRADE/FILLED/CANCELED processing, hold release
 - `backend/websocket_server.py` — `ConnectionManager`, `broadcast()` with asyncio.gather
+- `frontend/src/store/authStore.ts` — JWT login/refresh/init, axios interceptors
+- `frontend/src/store/portfolioStore.ts` — cash/held/position sync, cross-store subs
 - `frontend/src/store/marketStore.ts` — WS lifecycle, all market data slices
 - `frontend/src/store/orderStore.ts` — orders, race condition fix, FILLED/CANCELED sync
 - `frontend/src/components/CandlestickChart.tsx` — allTradesRef, 4-effect pipeline

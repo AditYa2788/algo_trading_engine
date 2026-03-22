@@ -11,12 +11,14 @@ function fmt(n: number, decimals = 2): string {
 
 export function PortfolioWidget() {
   const cash        = usePortfolioStore((s) => s.cash);
+  const held        = usePortfolioStore((s) => s.held);
   const position    = usePortfolioStore((s) => s.position);
   const avgCost     = usePortfolioStore((s) => s.avgCost);
   const realizedPnl = usePortfolioStore((s) => s.realizedPnl);
   const lastTrade   = useMarketStore((s) => s.lastTrade);
 
   const markPrice   = lastTrade?.price ?? 0;
+  const available   = cash - held;
   const unrealizedPnl = position !== 0
     ? (markPrice - avgCost) * position
     : 0;
@@ -24,6 +26,10 @@ export function PortfolioWidget() {
 
   const rows: { label: string; value: string; color: string }[] = [
     { label: 'Cash',           value: `$${fmt(cash)}`,        color: theme.text.primary },
+    { label: 'Available',      value: `$${fmt(available)}`,   color: held > 0 ? theme.text.secondary : theme.text.primary },
+    ...(held > 0
+      ? [{ label: 'Reserved',  value: `$${fmt(held)}`,        color: '#f59e0b' }]
+      : []),
     { label: 'Position',       value: `${fmt(position, 4)}`,  color: position > 0 ? theme.chart.bull : position < 0 ? theme.chart.bear : theme.text.secondary },
     { label: 'Avg Cost',       value: `$${fmt(avgCost)}`,     color: theme.text.secondary },
     { label: 'Realised P&L',   value: `$${fmt(realizedPnl)}`, color: realizedPnl >= 0 ? theme.chart.bull : theme.chart.bear },

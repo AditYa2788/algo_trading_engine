@@ -8,7 +8,7 @@ without reading every file from scratch.
 ## What This Project Is
 
 A fully self-contained real-time simulated stock/crypto exchange. No external data. The market
-is generated internally via Geometric Brownian Motion. Four Python microservices communicate
+is generated internally via Geometric Brownian Motion. Five Python microservices communicate
 through Redis. A React frontend renders the live terminal.
 
 ---
@@ -16,13 +16,16 @@ through Redis. A React frontend renders the live terminal.
 ## Architecture in One Paragraph
 
 The **Synthetic Market Generator** pushes ~80 JSON order objects/second into a Redis List
-(`incoming_orders`). The **API Gateway** (FastAPI, port 8080) does the same for human/bot orders.
-The **Matching Engine** (single-threaded Python worker) `BLPOP`s from that list and matches
-orders against an in-memory Limit Order Book using Price-Time priority. On every match or cancel,
-it `PUBLISH`es to a Redis Pub/Sub channel (`market_updates`). The **WebSocket Broadcaster**
-(FastAPI, port 8000) subscribes to that channel and fans out events to all connected browser
-clients. The **React Terminal** (Vite, port 5173) connects via WebSocket and renders live charts,
-depth, and order status using Zustand stores.
+(`incoming_orders`). The **API Gateway** (FastAPI, port 8080) authenticates users via JWT, validates
+orders, reserves cash for BUY LIMIT orders, and pushes them to the same list. The **Matching
+Engine** (single-threaded Python worker) `BLPOP`s from that list and matches orders against an
+in-memory Limit Order Book using Price-Time priority. On every match or cancel, it `PUBLISH`es to
+a Redis Pub/Sub channel (`market_updates`). The **Portfolio Service** subscribes to the same
+channel and maintains per-user cash, position, and P&L in Redis — it also releases cash holds
+on FILLED/CANCELED events. The **WebSocket Broadcaster** (FastAPI, port 8000) subscribes to
+that channel and fans out events to all connected browser clients. The **React Terminal**
+(Vite, port 5173) connects via WebSocket and renders live charts, depth, portfolio, and order
+status using Zustand stores.
 
 ---
 
@@ -33,28 +36,42 @@ backend/matching_engine.py   — OrderBook class: place_order, match_buy, match_
                                 cancel_order, execute_trade, _publish_filled, broadcast_depth
 backend/market_generator.py  — SyntheticMarketGenerator: calculate_next_price (GBM),
                                 generate_orders (crossing spread), run loop
-backend/api_gateway.py       — FastAPI: POST /api/orders, DELETE /api/orders/{id},
-                                OrderRequest Pydantic model
+backend/api_gateway.py       — FastAPI: JWT auth (login/refresh/me), order placement with
+                                cash hold (HOLD_SCRIPT Lua), cancel, OrderRequest model
+backend/portfolio_service.py — Subscribes to TRADE/FILLED/CANCELED events. Updates cash,
+                                position, avg_cost, realized_pnl, held in Redis. Publishes
+                                PORTFOLIO events back to market_updates.
 backend/websocket_server.py  — ConnectionManager, redis_listener, /ws/market endpoint
-backend/.env.example         — All configurable env vars for all four services
+backend/.env.example         — All configurable env vars for all five services
 
 frontend/src/store/
+  authStore.ts               — Zustand: login, logout, refresh, init (auto-restore session
+                                from httpOnly refresh cookie on page load)
   marketStore.ts             — Zustand: WebSocket lifecycle, all market data slices,
                                 startLiveMode / startTestMode, subscribeWithSelector
   orderStore.ts              — Zustand: orders[], placeOrder, cancelOrder,
                                 _syncFilled, _syncCanceled, pendingFilledIds, userOrderIds
+  portfolioStore.ts          — Zustand: cash, held, position, avgCost, realizedPnl,
+                                fetchInitial, _sync. Cross-store subscriptions to
+                                marketStore.lastPortfolio and authStore.accessToken.
 
 frontend/src/components/
   CandlestickChart.tsx       — TradingView chart, allTradesRef buffer, 4-effect pipeline
   OrderBook.tsx              — Bid/ask depth grid from DEPTH events
   OrderPanel.tsx             — Order form + My Orders table with status badges
+  PortfolioWidget.tsx        — Cash, Available, Reserved, Position, P&L display
+  LoginPage.tsx              — Username/password form, calls authStore.login
 
 frontend/src/hooks/
-  useCandleAggregator.ts     — Aggregates lastTrade into in-progress OHLCV candle
+  useCandleAggregator.ts     — Aggregates lastTrade into in-progress OHLCV candle + volume bar
+  useChartInit.ts            — Creates TradingView chart instance + candlestick + volume series
+
+frontend/src/utils/
+  chartAggregation.ts        — aggregateToCandles: pure function for OHLCV + volume bars
+  logger.ts                  — wsLog, orderLog, candleLog, chartLog, testLog, authLog
 
 frontend/src/types/market.ts — TradeEvent, DepthEvent, CancelEvent, FilledEvent,
-                                HistoryEvent, HistoryTradeEntry, MarketEvent union
-frontend/src/utils/logger.ts — wsLog, orderLog, candleLog, chartLog, testLog
+                                PortfolioEvent (includes held), HistoryEvent, MarketEvent union
 ```
 
 ---
@@ -64,8 +81,46 @@ frontend/src/utils/logger.ts — wsLog, orderLog, candleLog, chartLog, testLog
 | Key | Type | Writer | Reader |
 |---|---|---|---|
 | `incoming_orders` | List | gateway, generator | engine (BLPOP) |
-| `market_updates` | Pub/Sub channel | engine | broadcaster |
+| `market_updates` | Pub/Sub channel | engine, portfolio_service | broadcaster, portfolio_service |
 | `trade_history` | List (capped 2000) | engine (LPUSH+LTRIM) | broadcaster (LRANGE on connect) |
+| `portfolio:{user_id}` | Hash | gateway (init + hold), portfolio_service (updates) | gateway (/auth/me), portfolio_service |
+| `order_hold:{order_id}` | String (JSON, TTL 24h) | gateway (on BUY LIMIT) | portfolio_service (on FILLED/CANCELED) |
+
+Portfolio hash fields: `cash`, `position`, `avg_cost`, `realized_pnl`, `held`
+
+---
+
+## Authentication Flow
+
+1. `POST /auth/login` — validates credentials, returns `access_token` (15 min, JS memory) +
+   sets `refresh_token` (7 day, httpOnly cookie, path=/auth).
+2. `POST /auth/refresh` — reads httpOnly cookie, returns new access_token.
+3. All `/api/*` endpoints use `Depends(get_current_user)` — extracts `user_id` from JWT `sub`.
+4. **Session restore on refresh**: `authStore.init()` is called on App mount. It attempts
+   `refresh()` using the httpOnly cookie. If successful, the user stays logged in.
+5. Pre-seeded users with SHA-256 hashed passwords (demo, not production).
+
+---
+
+## Cash Hold (Order Reservation) System
+
+When a user places a **BUY LIMIT** order:
+1. Gateway runs an atomic Lua script (`HOLD_SCRIPT`) that checks `cash - held >= cost` and
+   increments `held` in the portfolio hash.
+2. Gateway stores `order_hold:{order_id}` → `{"user_id": "...", "amount": N}` with 24h TTL.
+3. If the Redis queue push fails, the hold is rolled back.
+
+When the order completes:
+- **FILLED event**: Portfolio service reads `order_hold:{order_id}`, decrements `held`, deletes key.
+- **CANCELED event**: Same flow — portfolio service releases the held amount.
+- **TRADE events**: Cash is debited/credited per-trade as usual (independent of hold).
+
+Frontend shows:
+- **Cash**: total cash balance (changes per trade execution)
+- **Available**: `cash - held` (what can be used for new orders)
+- **Reserved**: `held` (only shown when > 0, amber colored)
+
+MARKET orders and SELL orders do NOT create holds (MARKET has no known price, SELL shorts are allowed).
 
 ---
 
@@ -76,10 +131,11 @@ All events share `{ "event": "<TYPE>", ...fields }`:
 | Type | Fields | Direction |
 |---|---|---|
 | `HISTORY` | `trades: [{price, volume, ts}]` | server → client (once on connect) |
-| `TRADE` | `price, volume` | server → client (~80/sec) |
+| `TRADE` | `price, volume, buyer_id?, seller_id?` | server → client (~80/sec) |
 | `DEPTH` | `bids: [[price,qty]], asks: [[price,qty]]` | server → client (after every match) |
-| `FILLED` | `order_id` | server → client (when order fully matched) |
+| `FILLED` | `order_id, user_id?, side?` | server → client (when order fully matched) |
 | `CANCELED` | `order_id` | server → client (when cancel processed) |
+| `PORTFOLIO` | `user_id, cash, position, avg_cost, realized_pnl, held` | server → client (after portfolio change) |
 
 ---
 
@@ -98,6 +154,17 @@ All events share `{ "event": "<TYPE>", ...fields }`:
 - **Python version note**: type annotations in engine methods MUST NOT use `X | Y` union syntax
   (Python 3.10+ only). Use no annotation or `Optional[X]` from `typing`.
 
+### API Gateway
+- **Cash hold**: BUY LIMIT orders run a Lua script for atomic check-and-reserve. If the hold
+  succeeds, `order_hold:{order_id}` is persisted. On queue push failure, the hold is rolled back.
+- MARKET and SELL orders skip the hold entirely.
+- `HSETNX` on first login initialises portfolio fields without overwriting existing data.
+
+### Portfolio Service
+- Processes TRADE events for known users (debit/credit cash, update position/avg_cost/pnl).
+- Processes FILLED/CANCELED events to release cash holds via `order_hold:{order_id}` lookup.
+- Publishes PORTFOLIO events (full snapshots including `held`) back to Pub/Sub.
+
 ### Frontend State
 - **Zustand selective subscriptions**: each component selector must be as narrow as possible.
   `useMarketStore(s => s.depth)` not `useMarketStore(s => s)`.
@@ -110,6 +177,9 @@ All events share `{ "event": "<TYPE>", ...fields }`:
   and is used for interval-switch re-aggregation. Never use `historyTrades` alone for this.
 - **Effect ordering**: Effects 1 and 3 in CandlestickChart both depend on `historyTrades`.
   React runs effects in definition order — Effect 1 MUST be defined before Effect 3.
+- **Session persistence**: `authStore.init()` runs on App mount and attempts `refresh()` via
+  the httpOnly cookie. Success restores `accessToken/userId/username` without re-login.
+  The `ready` flag prevents the login page from flashing before the refresh attempt completes.
 
 ### WebSocket Broadcaster
 - Uses `pubsub.get_message(timeout=1.0)` polling (NOT `async for pubsub.listen()`) to avoid
@@ -130,6 +200,10 @@ All events share `{ "event": "<TYPE>", ...fields }`:
 | Race condition not resolved | `userOrderIds.add(id)` must happen BEFORE `pendingFilledIds.has(id)` check |
 | Interval switch clears chart | Using `historyTrades` instead of `allTradesRef` for re-aggregation |
 | Synthetic fills cause re-renders | `pendingFilledIds`/`userOrderIds` put into Zustand state by mistake |
+| Logout on page refresh | `authStore.init()` not called, or refresh cookie path misconfigured |
+| Portfolio resets on re-login | `HSETNX` not used (would overwrite), or `/auth/me` not called after refresh |
+| Hold not released | Portfolio service not watching FILLED/CANCELED, or `order_hold:` key expired/missing |
+| "Insufficient cash" error on valid order | Held amount not released after cancel — check `order_hold:*` keys |
 
 ---
 
@@ -139,7 +213,8 @@ Backend (all in `backend/.env`, loaded via python-dotenv):
 `REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`, `REDIS_PUBSUB_CHANNEL`, `DEFAULT_SYMBOL`,
 `GATEWAY_PORT` (8080), `BROADCASTER_PORT` (8000), `WS_HISTORY_LIMIT` (1000),
 `TRADE_HISTORY_CAP` (2000), `ORDER_BOOK_DEPTH` (10),
-`MARKET_INITIAL_PRICE` (150), `MARKET_MU` (0.00005), `MARKET_SIGMA` (0.0015), `MARKET_TICK_S` (0.1)
+`MARKET_INITIAL_PRICE` (150), `MARKET_MU` (0.00005), `MARKET_SIGMA` (0.0015), `MARKET_TICK_S` (0.1),
+`JWT_SECRET`, `STARTING_CAPITAL` (100000)
 
 Frontend (in `frontend/.env`):
 `VITE_WS_URL`, `VITE_API_URL`, `VITE_SYMBOL`, `VITE_TEST_MODE`, `VITE_LOG_DEBUG`

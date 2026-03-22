@@ -64,7 +64,7 @@ export function LoginPage() {
             type="text"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            placeholder="demo"
+            placeholder="username"
             autoFocus
             autoComplete="username"
             style={inputStyle}
@@ -80,7 +80,7 @@ export function LoginPage() {
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="demo123"
+            placeholder="password"
             autoComplete="current-password"
             style={inputStyle}
           />
@@ -107,14 +107,6 @@ export function LoginPage() {
         >
           {loggingIn ? 'Logging in…' : 'Login'}
         </button>
-
-        {/* Demo hint */}
-        <div
-          className="text-xs font-mono text-center mt-1 p-2 rounded"
-          style={{ backgroundColor: theme.bg.tertiary, color: theme.text.muted }}
-        >
-          Demo accounts: <b>demo</b>/demo123 &middot; <b>judge</b>/judge123
-        </div>
       </form>
     </div>
   );

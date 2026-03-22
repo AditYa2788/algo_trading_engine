@@ -3,7 +3,7 @@
 
 This document is the authoritative reference for the React trading terminal. It covers the Zustand
 state architecture, every component's data dependencies, WebSocket event handling, the candle
-aggregation pipeline, and the high-frequency order lifecycle.
+aggregation pipeline, JWT authentication and portfolio sync, and the high-frequency order lifecycle.
 
 ---
 
@@ -14,13 +14,17 @@ aggregation pipeline, and the high-frequency order lifecycle.
 3. [State Architecture — Zustand Stores](#3-state-architecture--zustand-stores)
    - 3.1 [Market Store (`marketStore.ts`)](#31-market-store-marketstorets)
    - 3.2 [Order Store (`orderStore.ts`)](#32-order-store-orderstorets)
-   - 3.3 [Why Not Redux / Context](#33-why-not-redux--context)
+   - 3.3 [Auth Store (`authStore.ts`)](#33-auth-store-authstorets)
+   - 3.4 [Portfolio Store (`portfolioStore.ts`)](#34-portfolio-store-portfoliostorets)
+   - 3.5 [Why Not Redux / Context](#35-why-not-redux--context)
 4. [WebSocket Event Pipeline](#4-websocket-event-pipeline)
 5. [Component Reference](#5-component-reference)
    - 5.1 [CandlestickChart](#51-candlestickchart)
    - 5.2 [OrderBook](#52-orderbook)
    - 5.3 [OrderPanel](#53-orderpanel)
    - 5.4 [App / TopBar](#54-app--topbar)
+   - 5.5 [LoginPage](#55-loginpage)
+   - 5.6 [PortfolioWidget](#56-portfoliowidget)
 6. [Order Lifecycle & Race Condition Handling](#6-order-lifecycle--race-condition-handling)
 7. [Logger Reference](#7-logger-reference)
 8. [Environment Variables](#8-environment-variables)
@@ -37,7 +41,7 @@ aggregation pipeline, and the high-frequency order lifecycle.
 | Styling | Tailwind CSS | Utility classes for layout |
 | State | **Zustand v5** | Global stores with selective subscriptions |
 | Charting | TradingView Lightweight Charts v5 | OHLCV candlestick rendering |
-| HTTP | axios | `POST /api/orders`, `DELETE /api/orders/:id` |
+| HTTP | axios | Orders, auth (`/auth/login`, `/auth/refresh`, `/auth/me`), interceptors |
 | Package manager | bun | Fast install + dev server start |
 
 ---
@@ -48,11 +52,15 @@ aggregation pipeline, and the high-frequency order lifecycle.
 frontend/src/
 ├── store/
 │   ├── marketStore.ts      # WebSocket connection + market data (Zustand)
-│   └── orderStore.ts       # Order placement, cancel, fill tracking (Zustand)
+│   ├── orderStore.ts       # Order placement, cancel, fill tracking (Zustand)
+│   ├── authStore.ts        # JWT login, logout, refresh; axios interceptors
+│   └── portfolioStore.ts   # Portfolio snapshot + WS sync (Zustand)
 ├── components/
 │   ├── CandlestickChart.tsx # TradingView chart + interval selector
 │   ├── OrderBook.tsx        # Live bid/ask depth grid
-│   └── OrderPanel.tsx       # Order form + My Orders table
+│   ├── OrderPanel.tsx       # Order form + My Orders table
+│   ├── LoginPage.tsx        # Username/password gate before terminal
+│   └── PortfolioWidget.tsx  # Cash, P&L, position (mark-to-market)
 ├── hooks/
 │   └── useCandleAggregator.ts  # Aggregates raw trades into OHLCV buckets
 ├── types/
@@ -60,7 +68,7 @@ frontend/src/
 ├── utils/
 │   └── logger.ts            # Namespaced coloured console loggers
 ├── theme.ts                 # Centralised colour/font tokens
-├── App.tsx                  # Root layout + WebSocket init
+├── App.tsx                  # Auth gate, root layout + WebSocket init
 └── main.tsx                 # ReactDOM.createRoot entry point
 ```
 
@@ -81,11 +89,13 @@ Owns the entire WebSocket connection lifecycle and all market data slices.
 | `depth` | `DepthEvent \| null` | Every `DEPTH` WS message |
 | `lastCanceled` | `CancelEvent \| null` | Every `CANCELED` WS message |
 | `lastFilled` | `FilledEvent \| null` | Every `FILLED` WS message |
+| `lastPortfolio` | `PortfolioEvent \| null` | Every `PORTFOLIO` WS message (per-user snapshot) |
 | `historyTrades` | `HistoryTradeEntry[] \| null` | One-time `HISTORY` frame on connect |
 | `error` | `string \| null` | WS errors / reconnect countdowns |
 | `testMode` | `boolean` | Env flag at startup |
 
-**`connect()` action** — called once from `App.tsx`'s `useEffect`. Branches on `isTestMode()`:
+**`connect()` action** — called from `App.tsx`'s `useEffect` when `accessToken` is set (or in test
+mode without login). Branches on `isTestMode()`:
 
 - **Live mode** (`startLiveMode`): opens a `WebSocket`, wires all `onmessage`/`onerror`/`onclose`
   handlers, implements exponential back-off reconnection (1s → 2s → 4s … capped at 30s).
@@ -101,7 +111,9 @@ fields (`lastFilled`, `lastCanceled`) without firing on every state change.
 
 ### 3.2 Order Store (`orderStore.ts`)
 
-Owns the user's order list and HTTP communication with the API gateway.
+Owns the user's order list and HTTP communication with the API gateway. The gateway derives the
+trading identity from the JWT (`Authorization: Bearer`); `placeOrder` does **not** send a
+client-generated `user_id` in the request body.
 
 **State shape:**
 
@@ -163,7 +175,72 @@ These fire synchronously on each WebSocket message — no component or effect wi
 
 ---
 
-### 3.3 Why Not Redux / Context
+### 3.3 Auth Store (`authStore.ts`)
+
+Owns JWT access state and login lifecycle. The access token lives **only in JavaScript memory**
+(Zustand state), not `localStorage` — reduces exposure if untrusted script runs in the page (XSS).
+
+**State shape:**
+
+| Field | Type | Description |
+|---|---|---|
+| `accessToken` | `string \| null` | Short-lived JWT for `Authorization: Bearer` |
+| `userId` | `string \| null` | Subject id from token / login response |
+| `username` | `string \| null` | Display name after login |
+| `loggingIn` | `boolean` | True while `POST /auth/login` is in-flight |
+| `loginError` | `string \| null` | Last login failure message |
+
+**Actions:**
+
+| Action | Behaviour |
+|---|---|
+| `login(username, password)` | `POST /auth/login` (credentials via cookie where applicable); stores token and profile on success |
+| `logout()` | Clears token and user fields |
+| `refresh()` | `POST /auth/refresh`; updates token (and decoded claims) on success |
+
+**Axios interceptors** (defined at module level in `authStore.ts`, after the store — no React
+components involved):
+
+- **Request:** reads `useAuthStore.getState().accessToken` and sets `Authorization: Bearer <token>`
+  on every outgoing request when a token exists.
+- **Response:** on HTTP **401** for non-`/auth/*` URLs, retries the request once after `refresh()`;
+  if refresh fails or a second 401 occurs, calls `logout()`.
+
+---
+
+### 3.4 Portfolio Store (`portfolioStore.ts`)
+
+Owns the user's portfolio snapshot (cash, position, cost basis, realised P&L) and keeps it in
+sync with the backend.
+
+**State shape:**
+
+| Field | Type | Description |
+|---|---|---|
+| `cash` | `number` | Account cash |
+| `position` | `number` | Signed position size |
+| `avgCost` | `number` | Average entry price |
+| `realizedPnl` | `number` | Realised P&L |
+| `loaded` | `boolean` | True after a successful API seed or a `PORTFOLIO` WS update |
+
+**Actions:**
+
+| Action | Behaviour |
+|---|---|
+| `fetchInitial()` | `GET /auth/me` — seeds state from Redis-backed portfolio (Bearer from interceptor) |
+| `_sync(ev)` | Overwrites all numeric fields from a live `PortfolioEvent` |
+
+**Cross-store subscriptions** (module import time; `App.tsx` imports `./store/portfolioStore` so they
+wire before first render):
+
+- **`useMarketStore.subscribe`** on `lastPortfolio`: if `lastPortfolio.user_id` matches
+  `useAuthStore.getState().userId`, calls `_sync(lastPortfolio)`. Ignores events for other users.
+- **`useAuthStore.subscribe`** on `accessToken`: whenever the token is truthy (login or token
+  rotation), calls `fetchInitial()` so the widget reflects persisted Redis state.
+
+---
+
+### 3.5 Why Not Redux / Context
 
 **Context** was replaced because every state change (including `lastTrade` at 80/sec) re-rendered
 all consumers — `CandlestickChart`, `OrderBook`, `OrderPanel`, `TopBar` — simultaneously.
@@ -188,11 +265,12 @@ Backend WebSocket (ws://localhost:8000/ws/market)
          ▼
 ws.onmessage → JSON.parse(ev.data) as MarketEvent
          │
-         ├── event == 'HISTORY'  → set({ historyTrades })   [once on connect]
-         ├── event == 'TRADE'    → set({ lastTrade })        [~80/sec]
-         ├── event == 'DEPTH'    → set({ depth })            [after every match]
-         ├── event == 'CANCELED' → set({ lastCanceled })     [on cancel confirm]
-         └── event == 'FILLED'   → set({ lastFilled })       [on order fill]
+         ├── event == 'HISTORY'   → set({ historyTrades })   [once on connect]
+         ├── event == 'TRADE'     → set({ lastTrade })        [~80/sec]
+         ├── event == 'DEPTH'     → set({ depth })            [after every match]
+         ├── event == 'CANCELED'  → set({ lastCanceled })     [on cancel confirm]
+         ├── event == 'FILLED'    → set({ lastFilled })       [on order fill]
+         └── event == 'PORTFOLIO' → set({ lastPortfolio })    [per-user portfolio snapshot]
 ```
 
 **Event types** (`src/types/market.ts`):
@@ -204,6 +282,9 @@ ws.onmessage → JSON.parse(ev.data) as MarketEvent
 | `DEPTH` | `bids: [price,qty][]`, `asks: [price,qty][]` | `OrderBook` |
 | `CANCELED` | `order_id` | `orderStore._syncCanceled` via subscription |
 | `FILLED` | `order_id` | `orderStore._syncFilled` via subscription |
+| `PORTFOLIO` | `user_id`, `cash`, `position`, `avg_cost`, `realized_pnl` | `portfolioStore._sync` via subscription (filtered by `userId`) |
+
+`PortfolioEvent` is the typed interface for `PORTFOLIO` messages.
 
 ---
 
@@ -284,11 +365,40 @@ terminal — no cancel button rendered.
 
 ### 5.4 App / TopBar
 
-**`App.tsx`** has no providers. It calls `connect()` from `useMarketStore` once via `useEffect`
-and returns the disconnect cleanup. Zustand stores are module singletons.
+**`App.tsx`** has no providers. It side-effect-imports `./store/portfolioStore` so cross-store
+subscriptions register at module load. **Authentication gate:** if there is no `accessToken` and
+the app is not in test mode, only `<LoginPage />` is rendered — no WebSocket. When `accessToken` is
+set (or test mode is on), `useEffect` calls `connect()` from `useMarketStore` and returns the
+disconnect cleanup on dependency change. Zustand stores are module singletons.
 
-**`TopBar`** subscribes to `status`, `lastTrade`, `error`, `testMode` with four separate
-selectors — only re-renders when one of those four slices changes.
+**Layout:** `TradingTerminal` wraps `TopBar` and a two-column main area: chart (left), right column
+with **`PortfolioWidget`** above **`OrderBook`** above **`OrderPanel`**.
+
+**`TopBar`** subscribes to `status`, `lastTrade`, `error`, `testMode` from the market store, and
+`username` / `logout` from the auth store. When logged in, shows the username and a **Logout**
+button next to the connection status.
+
+---
+
+### 5.5 LoginPage
+
+**Store subscriptions:** `loggingIn`, `loginError`, `login` from `authStore`.
+
+Renders a username/password form. Demo account hints (if present) guide quick testing. Submit
+calls `authStore.login(username, password)`; on success the parent `App` re-renders into
+`TradingTerminal`.
+
+---
+
+### 5.6 PortfolioWidget
+
+**Store subscriptions:** `cash`, `position`, `avgCost`, `realizedPnl` from `portfolioStore`;
+`lastTrade` from `marketStore` (mark price).
+
+Displays **Cash**, **Position**, **Avg Cost**, **Realised P&L**, **Unrealised P&L** (mark-to-market
+from `lastTrade.price` vs `avgCost` and `position`), and **Total P&L** (realised + unrealised).
+Positive values use the bull (green) chart colour; negative values use the bear (red) colour. Shows a
+**Mark** price when `lastTrade` is available.
 
 ---
 
@@ -341,6 +451,7 @@ All loggers are in `src/utils/logger.ts`. Debug logs are hidden unless `VITE_LOG
 |---|---|---|---|
 | `wsLog` | `[WebSocket]` | Blue | WS connect, disconnect, all incoming events |
 | `orderLog` | `[Order]` | Orange | Order placement, fill, cancel lifecycle |
+| `authLog` | `[Auth]` | Gold | Auth/session debugging (import where needed) |
 | `candleLog` | `[Candle]` | Amber | Candle open/close/tick (debug only) |
 | `chartLog` | `[Chart]` | Teal | Chart init, setData calls, series updates |
 | `testLog` | `[TestMode]` | Purple | Test mode tick events |

@@ -1,7 +1,7 @@
 
 # Backend — Critical Technical Documentation
 
-This document is the authoritative reference for the four Python microservices that power the exchange.  
+This document is the authoritative reference for the five Python microservices that power the exchange.  
 It covers what each script does, the exact Redis primitives it touches, and how they cooperate to move
 an order from submission to a live WebSocket frame.
 
@@ -16,11 +16,14 @@ an order from submission to a live WebSocket frame.
    - 3.2 [Synthetic Market Generator (`market_generator.py`)](#32-synthetic-market-generator-market_generatorpy)
    - 3.3 [API Gateway (`api_gateway.py`)](#33-api-gateway-api_gatewaypy)
    - 3.4 [WebSocket Broadcaster (`websocket_server.py`)](#34-websocket-broadcaster-websocket_serverpy)
+   - 3.5 [Portfolio Service (`portfolio_service.py`)](#35-portfolio-service-portfolio_servicepy)
 4. [End-to-End Data Flow](#4-end-to-end-data-flow)
 5. [Redis Key Reference](#5-redis-key-reference)
 6. [Configuration & Environment Variables](#6-configuration--environment-variables)
 7. [Startup Order & Dependency Rules](#7-startup-order--dependency-rules)
 8. [Known Edge Cases & Design Decisions](#8-known-edge-cases--design-decisions)
+9. [How to Run](#9-how-to-run)
+10. [Roadmap](#10-roadmap)
 
 ---
 
@@ -69,13 +72,15 @@ There are **two producer paths** into Redis:
 | `api_gateway.py` | Human/bot LIMIT/MARKET/CANCEL orders from the HTTP API | `RPUSH incoming_orders` |
 
 There is exactly **one consumer** of the queue: `matching_engine.py`.  
-After matching, it fans out results over **one Pub/Sub channel** consumed by `websocket_server.py`.
+After matching, it fans out results over **one Pub/Sub channel** consumed by `websocket_server.py`
+and by `portfolio_service.py` (which subscribes to the same channel to update per-user portfolios
+and publish `PORTFOLIO` snapshots).
 
 ---
 
 ## 2. Redis as the Central Nervous System
 
-The system uses **three separate Redis structures**, each with a distinct role:
+The system uses **three primary Redis structures** (plus per-user portfolio hashes), each with a distinct role:
 
 ### 2.1 `incoming_orders` — Redis List (Work Queue)
 
@@ -93,13 +98,16 @@ WebSocket connections without the engine needing to know how many clients exist.
 **Publish** (engine): `PUBLISH market_updates <json>`  
 **Subscribe** (broadcaster): `pubsub.subscribe('market_updates')` then `get_message()` polling.
 
-Three event types flow through this channel:
+The following event types flow through this channel (non-exhaustive; the engine and portfolio
+service may emit additional shapes):
 
 | `event` field | Payload fields | When emitted |
 |---|---|---|
-| `TRADE` | `price`, `volume` | Every matched trade |
+| `TRADE` | `price`, `volume`, `buyer_id`, `seller_id`, `ts` | Every matched trade |
 | `DEPTH` | `bids[]`, `asks[]` | After every PLACE or CANCEL |
 | `CANCELED` | `order_id` | After a successful cancel |
+| `FILLED` | `order_id`, `user_id`, `side` | When a resting or taker order is fully filled |
+| `PORTFOLIO` | `user_id`, `cash`, `position`, `avg_cost`, `realized_pnl` | Full snapshot after a portfolio-affecting trade (see §3.5) |
 
 ### 2.3 `trade_history` — Redis List (Persistent Ring Buffer)
 
@@ -185,13 +193,19 @@ stays in the book and can still match against other users. A log line is emitted
 
 #### Trade Execution
 
-Every matched fill calls `execute_trade(maker_price, qty)`:
-- Publishes `{"event": "TRADE", "price": ..., "volume": ...}` to `market_updates`.
+Every matched fill calls `execute_trade(maker_price, qty, buyer_id=..., seller_id=...)`:
+- Publishes `{"event": "TRADE", "price": ..., "volume": ..., "buyer_id": ..., "seller_id": ..., "ts": ...}` to `market_updates`.
 - `LPUSH`es `{"price": ..., "volume": ..., "ts": <unix float>}` into `trade_history`.
 - `LTRIM`s `trade_history` to `TRADE_HISTORY_CAP` (default 2000) to cap memory.
 
 Trades always execute at the **maker's resting price** (not the taker's submitted price), enforcing
 market fairness.
+
+#### FILLED Events
+
+`_publish_filled(order)` emits `{"event": "FILLED", "order_id": ..., "user_id": ..., "side": ...}` when
+a maker is fully consumed or when the taker order completes, so clients and downstream services can
+attribute fills to accounts without trusting client-supplied identity.
 
 ---
 
@@ -243,18 +257,37 @@ With `MARKET_TICK_S=0.1` and `num_orders = random.randint(2, 6)` (mean ~4), the 
 
 ### 3.3 API Gateway (`api_gateway.py`)
 
-**Role**: The only HTTP entry point for human users (and optional bots). Validates, enriches, and
-queues orders without ever touching the matching engine directly.
+**Role**: The only HTTP entry point for human users (and optional bots). Validates credentials (JWT),
+enriches orders with a verified `user_id` from the token, and queues orders without ever touching the
+matching engine directly.
 
 **Port**: `8080` (configurable via `GATEWAY_PORT`)  
 **Framework**: FastAPI + Uvicorn (async I/O, single process)
 
+#### Authentication
+
+- **JWT access tokens** (15-minute lifetime) are returned in JSON from `POST /auth/login` and
+  `POST /auth/refresh`. Clients send them as `Authorization: Bearer <token>` on protected routes.
+- **Refresh tokens** (7-day lifetime) are issued as an **httpOnly** cookie (`refresh_token`, path
+  `/auth`) so the browser can obtain new access tokens without storing long-lived secrets in JS.
+- **`user_id` is taken only from the JWT `sub` claim** via `Depends(get_current_user)` — request
+  bodies cannot spoof identity on order endpoints.
+- **Pre-seeded users** (passwords stored as SHA-256 digests in an in-memory dict): `demo` / `demo123`,
+  `judge` / `judge123`, `bot` / `bot123`. Each maps to a stable UUID-style `user_id`.
+- On **login**, the gateway runs `HSETNX` on `portfolio:{user_id}` for `cash`, `position`,
+  `avg_cost`, and `realized_pnl` so first-time users get an initial row without clobbering an existing
+  portfolio.
+- **`JWT_SECRET`** and **`STARTING_CAPITAL`** are configurable via environment (see §6).
+
 #### Endpoints
 
-| Method | Path | Payload | Effect |
-|---|---|---|---|
-| `POST` | `/api/orders` | `OrderRequest` JSON body | Enriches with `order_id` + `timestamp`, RPUSHes `action=PLACE` to `incoming_orders`, returns `{"order_id": ..., "timestamp": ...}` |
-| `DELETE` | `/api/orders/{order_id}` | — | RPUSHes `action=CANCEL` to `incoming_orders`, returns `{"order_id": ...}` |
+| Method | Path | Auth | Payload / notes | Effect |
+|---|---|---|---|---|
+| `POST` | `/auth/login` | — | `{"username", "password"}` | Validates credentials; returns `access_token`, `user_id`, `username`; sets refresh cookie; `HSETNX` portfolio hash if new |
+| `POST` | `/auth/refresh` | Cookie `refresh_token` | — | Issues a new access token (same `sub` / `username`) |
+| `GET` | `/auth/me` | Bearer | — | Returns `user_id`, `username`, and current `portfolio` from Redis hash `portfolio:{user_id}` |
+| `POST` | `/api/orders` | Bearer | `OrderRequest` JSON body | Sets `user_id` from JWT `sub`; RPUSHes `action=PLACE` to `incoming_orders`; returns `order_id`, `timestamp` |
+| `DELETE` | `/api/orders/{order_id}` | Bearer | — | RPUSHes `action=CANCEL` with `user_id` from JWT to `incoming_orders` |
 
 #### Pydantic Validation (`OrderRequest`)
 
@@ -272,8 +305,9 @@ If any rule fails, FastAPI returns `422 Unprocessable Entity` and nothing is wri
 
 #### CORS
 
-`CORSMiddleware` is configured with `allow_origins=["*"]` to accept requests from the React dev
-server (`localhost:5173`) and any deployed frontend origin.
+`CORSMiddleware` is configured with `allow_origins=["*"]` and `allow_credentials=True` so the
+frontend can send cookies to `/auth/refresh` while developing against the React dev server
+(`localhost:5173`) or a deployed origin.
 
 ---
 
@@ -295,12 +329,16 @@ Step 1:  LRANGE trade_history 0 999   (up to WS_HISTORY_LIMIT entries)
          Send ONE frame: {"event": "HISTORY", "trades": [...]}
 
 Step 2:  Add client to manager.active_connections
-         (only now can live TRADE/DEPTH/CANCELED messages reach it)
+         (only now can live TRADE/DEPTH/CANCELED/FILLED/PORTFOLIO messages reach it)
 ```
 
 Performing Step 1 *before* Step 2 eliminates the race condition where a live `TRADE` event could
 arrive while history was being sent, causing a gap between the last history entry and the first
 live update on the chart.
+
+Any JSON published to `market_updates` — including `PORTFOLIO` snapshots from `portfolio_service.py`
+— is forwarded verbatim to all connected clients; no broadcaster code change is required for new
+event types.
 
 #### `ConnectionManager`
 
@@ -341,6 +379,27 @@ sub-5 ms additional latency.
 
 ---
 
+### 3.5 Portfolio Service (`portfolio_service.py`)
+
+**Role**: Subscribes to the same `market_updates` Pub/Sub channel as the WebSocket broadcaster.
+On each `TRADE` event, the buyer leg and seller leg are considered independently: if `buyer_id` or
+`seller_id` is in a fixed `KNOWN_USERS` set (O(1) lookup per side), that side's portfolio is updated —
+cash, position, average cost, and realized P&L, including long/short positions, covering shorts, and
+position flips. Synthetic generator traffic uses IDs outside this set, so those fills are skipped
+with no Redis writes.
+
+**Redis**: Persists each snapshot to a **Hash** at `portfolio:{user_id}` with fields `cash`,
+`position`, `avg_cost`, `realized_pnl`.
+
+**Pub/Sub**: After each update, publishes a **full** `PORTFOLIO` event (not a delta) back to
+`market_updates` so the broadcaster fans it out to WebSocket clients. `FILLED` events are informational
+for other consumers; portfolio math is driven off `TRADE` legs.
+
+**Implementation**: Synchronous `redis` client in a dedicated process — it does not participate in the
+matching engine's single-threaded execution model.
+
+---
+
 ## 4. End-to-End Data Flow
 
 ### Path A — Synthetic Market Order
@@ -354,9 +413,10 @@ market_generator.py
 matching_engine.py
   4. BLPOP incoming_orders    → wakes from sleep, pops oldest order
   5. place_order()            → match_buy() or match_sell()
-  6. execute_trade()
-       ├── PUBLISH market_updates  {"event":"TRADE","price":...,"volume":...}
+  6. execute_trade(..., buyer_id, seller_id)
+       ├── PUBLISH market_updates  {"event":"TRADE","price":...,"volume":...,"buyer_id":...,"seller_id":...}
        └── LPUSH trade_history     {"price":...,"volume":...,"ts":...}
+     _publish_filled() as needed → {"event":"FILLED","order_id":...,"user_id":...,"side":...}
   7. broadcast_depth()
        └── PUBLISH market_updates  {"event":"DEPTH","bids":[...],"asks":[...]}
 
@@ -370,13 +430,16 @@ websocket_server.py
 
 ```
 Frontend (React)
-  1. POST /api/orders  {"side":"BUY","type":"LIMIT","price":150.50,"qty":10,...}
+  1. POST /auth/login or use stored access token
+  2. POST /api/orders  Authorization: Bearer <access_token>
+                         {"side":"BUY","type":"LIMIT","price":150.50,"qty":10,...}
 
 api_gateway.py
-  2. Pydantic validates payload → 422 if invalid
-  3. Assigns order_id (UUID4) and timestamp
-  4. RPUSH incoming_orders  {"action":"PLACE","order_id":"...","side":"BUY",...}
-  5. Returns {"order_id":"...","timestamp":...}  to frontend
+  3. JWT validated via Depends(get_current_user) → 401 if missing/invalid/expired
+  4. Pydantic validates payload → 422 if invalid
+  5. Assigns order_id (UUID4), timestamp, user_id from JWT sub
+  6. RPUSH incoming_orders  {"action":"PLACE","order_id":"...","user_id":"<from JWT>",...}
+  7. Returns {"order_id":"...","timestamp":...}  to frontend
 
 (continues same as Path A from step 4 onwards)
 ```
@@ -385,10 +448,10 @@ api_gateway.py
 
 ```
 Frontend (React)
-  1. DELETE /api/orders/{order_id}
+  1. DELETE /api/orders/{order_id}  Authorization: Bearer <access_token>
 
 api_gateway.py
-  2. RPUSH incoming_orders  {"action":"CANCEL","order_id":"..."}
+  2. JWT validated; RPUSH incoming_orders  {"action":"CANCEL","order_id":"...","user_id":"<from JWT>"}
 
 matching_engine.py
   3. BLPOP → process_order() → cancel_order(order_id)
@@ -412,7 +475,7 @@ websocket_server.py
   3. Reverse slice → chronological order
   4. Send {"event":"HISTORY","trades":[...up to 1000 entries...]}
   5. Add to manager.active_connections
-  6. Client now receives all live TRADE / DEPTH / CANCELED events
+  6. Client now receives all live TRADE / DEPTH / CANCELED / FILLED / PORTFOLIO events
 ```
 
 ---
@@ -422,8 +485,9 @@ websocket_server.py
 | Key | Type | Writer | Reader | Purpose |
 |---|---|---|---|---|
 | `incoming_orders` | List | `api_gateway`, `market_generator` | `matching_engine` (BLPOP) | Order work queue |
-| `market_updates` | Pub/Sub Channel | `matching_engine` (PUBLISH) | `websocket_server` (SUBSCRIBE) | Live event broadcast |
+| `market_updates` | Pub/Sub Channel | `matching_engine`, `portfolio_service` (PUBLISH) | `websocket_server`, `portfolio_service` (SUBSCRIBE) | Live event broadcast |
 | `trade_history` | List (ring buffer) | `matching_engine` (LPUSH + LTRIM) | `websocket_server` (LRANGE) | Historical trades for chart seeding |
+| `portfolio:{user_id}` | Hash | `api_gateway` (HSETNX on login), `portfolio_service` (HSET) | `api_gateway` (`GET /auth/me`), `portfolio_service` | Per-user cash, position, avg_cost, realized_pnl |
 
 **Memory bounds**:
 - `incoming_orders`: unbounded in theory; in practice drains as fast as it fills because `BLPOP` is
@@ -435,16 +499,18 @@ websocket_server.py
 
 ## 6. Configuration & Environment Variables
 
-All four services load `backend/.env` at startup via `python-dotenv`. Copy `.env.example` to `.env`
+All services load `backend/.env` at startup via `python-dotenv`. Copy `.env.example` to `.env`
 to override defaults.
 
 | Variable | Default | Used by |
 |---|---|---|
-| `REDIS_HOST` | `localhost` | All four services |
-| `REDIS_PORT` | `6379` | All four services |
-| `REDIS_DB` | `0` | All four services |
-| `REDIS_PUBSUB_CHANNEL` | `market_updates` | Engine (PUBLISH), Broadcaster (SUBSCRIBE) |
+| `REDIS_HOST` | `localhost` | All services |
+| `REDIS_PORT` | `6379` | All services |
+| `REDIS_DB` | `0` | All services |
+| `REDIS_PUBSUB_CHANNEL` | `market_updates` | Engine (PUBLISH), Broadcaster (SUBSCRIBE), Portfolio (SUBSCRIBE + PUBLISH) |
 | `DEFAULT_SYMBOL` | `SYNTH` | Gateway, Generator |
+| `JWT_SECRET` | (see `.env.example`) | API Gateway (sign/verify JWTs) |
+| `STARTING_CAPITAL` | `100000` | API Gateway (initial `cash` on first login), Portfolio (defaults when hash missing) |
 | `GATEWAY_PORT` | `8080` | API Gateway |
 | `BROADCASTER_PORT` | `8000` | WebSocket Broadcaster |
 | `WS_HISTORY_LIMIT` | `1000` | Broadcaster (max trades sent to new client) |
@@ -460,11 +526,12 @@ to override defaults.
 ## 7. Startup Order & Dependency Rules
 
 ```
-1. redis-server                      # must be reachable before anything else
-2. python3 backend/matching_engine.py    # must be consuming the queue BEFORE orders are pushed
-3. python3 backend/market_generator.py  # start pushing orders only after engine is consuming
-4. python3 backend/websocket_server.py  # subscribe to Pub/Sub channel
-5. python3 backend/api_gateway.py       # open HTTP API to external clients
+1. redis-server                           # must be reachable before anything else
+2. python3 backend/matching_engine.py     # must be consuming the queue BEFORE orders are pushed
+3. python3 backend/market_generator.py    # start pushing orders only after engine is consuming
+4. python3 backend/websocket_server.py   # subscribe to Pub/Sub channel
+5. python3 backend/portfolio_service.py   # subscribe to Pub/Sub (can run alongside broadcaster)
+6. python3 backend/api_gateway.py        # open HTTP API to external clients
 ```
 
 **Why engine before generator?**  
@@ -474,7 +541,7 @@ burst can create an artificially large backlog and trigger memory warnings.
 Starting the engine first means `BLPOP` is already waiting the instant the first order arrives.
 
 **Why Redis first?**  
-All four services attempt a Redis connection at startup. `market_generator.py` explicitly calls
+All services attempt a Redis connection at startup. `market_generator.py` explicitly calls
 `redis_client.ping()` and exits with an error if Redis is unreachable. The others will crash on
 their first Redis operation. Redis must be healthy before any Python process starts.
 
@@ -509,3 +576,34 @@ at a time in strict FIFO order.
 The broadcaster reverses this slice before sending so the React chart receives trades in
 chronological (oldest-first) order for correct OHLCV aggregation.
 Any code reading `trade_history` directly from Redis must account for this reversal.
+
+---
+
+## 9. How to Run
+
+Typical local development: open **six terminals** (or run some processes under a process manager).
+
+| Terminal | Command |
+|---|---|
+| 1 | `redis-server` (or your OS equivalent) |
+| 2 | `python3 backend/matching_engine.py` |
+| 3 | `python3 backend/market_generator.py` |
+| 4 | `python3 backend/websocket_server.py` |
+| 5 | `python3 backend/portfolio_service.py` |
+| 6 | `python3 backend/api_gateway.py` |
+
+Ensure `backend/.env` exists (copy from `backend/.env.example`). Order of terminals 4–6 is flexible
+once Redis and the engine are up; the portfolio service only needs live `TRADE` traffic on Pub/Sub.
+
+---
+
+## 10. Roadmap
+
+### Phase 3 — Auth & portfolio (DONE)
+
+- JWT-based login, refresh cookie, and `GET /auth/me` with Redis-backed portfolio snapshot.
+- Protected order API; `user_id` from JWT only.
+- Portfolio service: `TRADE`-driven positions, `portfolio:{user_id}` hashes, `PORTFOLIO` WebSocket events.
+
+*(FILLED notifications for order status are already implemented in the matching engine and
+broadcaster; no separate “fill notifications” milestone.)*

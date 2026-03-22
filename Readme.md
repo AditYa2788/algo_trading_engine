@@ -20,6 +20,8 @@ Built for the **NextBull × IIT Kharagpur Open Soft 2026** competition.
 │         Matching Engine  (Price-Time Priority LOB)          │
 │                   │  market_updates  (Redis Pub/Sub)        │
 │                   ▼                                         │
+│         Portfolio Service  (Redis portfolios, PORTFOLIO)    │
+│                   │                                         │
 │         WebSocket Broadcaster  (:8000)                      │
 │                   │                                         │
 │         React Trading Terminal (:5173)                      │
@@ -30,8 +32,10 @@ Built for the **NextBull × IIT Kharagpur Open Soft 2026** competition.
   CANCEL order types, self-trade prevention, lazy O(1) cancellation
 - **Synthetic Market Generator** — Geometric Brownian Motion price model, ~80 order pairs/sec
 - **API Gateway** — FastAPI + Pydantic V2 validation, human/bot order ingestion
+- **JWT auth on the API Gateway** — access/refresh tokens, protected order routes
+- **Portfolio Service** — subscribes to trades, updates per-user portfolio in Redis, publishes PORTFOLIO snapshots
 - **WebSocket Broadcaster** — history-first connect, parallel `asyncio.gather()` fan-out
-- **React Terminal** — live candlestick chart (1s/5s), order book depth, order placement,
+- **React Terminal** — login, portfolio widget, live candlestick chart (1s/5s), order book depth, order placement,
   real-time order status (active → filled / canceled)
 
 ---
@@ -61,10 +65,13 @@ python3 backend/market_generator.py
 # 4 — WebSocket Broadcaster
 python3 backend/websocket_server.py
 
-# 5 — API Gateway
+# 5 — Portfolio Service
+python3 backend/portfolio_service.py
+
+# 6 — API Gateway
 python3 backend/api_gateway.py
 
-# 6 — Frontend
+# 7 — Frontend
 cd frontend && bun dev
 ```
 
@@ -88,6 +95,7 @@ pip install -r requirements.txt
 backend/
   matching_engine.py     # Core LOB worker
   market_generator.py    # GBM synthetic liquidity provider
+  portfolio_service.py   # Trade-driven portfolios, PORTFOLIO snapshots
   api_gateway.py         # FastAPI order ingestion (:8080)
   websocket_server.py    # Real-time WS broadcaster (:8000)
   .env.example           # All backend config variables
@@ -97,8 +105,8 @@ backend/
 
 frontend/
   src/
-    store/               # Zustand state (marketStore, orderStore)
-    components/          # CandlestickChart, OrderBook, OrderPanel
+    store/               # Zustand state (marketStore, orderStore, authStore, portfolioStore)
+    components/          # CandlestickChart, OrderBook, OrderPanel, LoginPage, PortfolioWidget
     hooks/               # useCandleAggregator
     types/               # WebSocket event interfaces
     utils/               # Namespaced console loggers
@@ -131,6 +139,8 @@ AGENTS.md                # AI agent context for this codebase
 | Single-threaded matching engine | Eliminates all locking; Redis queue is the serialisation point |
 | Zustand with selective subscriptions | 80+/sec `TRADE` events don't re-render components that don't need trade data |
 | Module-level order buffers | `pendingFilledIds` and `userOrderIds` Sets handle the WS-beats-HTTP race condition at zero React overhead |
+| JWT with in-memory access token | Stateless auth, no session store, httpOnly refresh cookie for security |
+| Full portfolio snapshots over WebSocket | No deltas, no race conditions, latest event is always complete truth |
 | GBM crossing spread | Synthetic orders priced to cross immediately ensures constant trade flow and realistic price discovery |
 
 ---
@@ -139,7 +149,7 @@ AGENTS.md                # AI agent context for this codebase
 
 | Criterion | Points | Status |
 |---|---|---|
-| Backend & Architecture | 20% | Price-Time priority LOB, STP, FILLED events, parallel WS broadcast |
+| Backend & Architecture | 20% | Price-Time priority LOB, STP, FILLED events, parallel WS broadcast, JWT auth, portfolio service |
 | Frontend & UX | 50% | Live chart (1s/5s), depth book, order placement, real-time order status |
 | Quant & Bot Logic | 5% bonus | GBM market generator (bots: planned) |
 | Code Quality & Deployment | 20% | Docker Compose, modular code, documented |

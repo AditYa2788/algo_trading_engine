@@ -55,57 +55,57 @@ function TopBar() {
 
   return (
     <header
-      className="flex items-center justify-between px-4 h-10 shrink-0 border-b"
+      className="flex items-center justify-between px-3 sm:px-4 h-10 shrink-0 border-b gap-2 overflow-hidden"
       style={{ backgroundColor: theme.bg.secondary, borderColor: theme.border }}
     >
       {/* Brand */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2 shrink-0">
         <span
-          className="font-bold text-sm tracking-widest uppercase"
+          className="font-bold text-xs sm:text-sm tracking-widest uppercase"
           style={{ color: theme.accent }}
         >
           Synthetic-Bull
         </span>
         <span
-          className="text-xs px-1.5 py-0.5 rounded"
+          className="text-[10px] px-1 py-0.5 rounded hidden sm:inline"
           style={{ backgroundColor: theme.bg.tertiary, color: theme.text.muted }}
         >
           v0
         </span>
         {testMode && (
           <span
-            className="text-xs font-mono px-2 py-0.5 rounded border animate-pulse"
+            className="text-[10px] font-mono px-1.5 py-0.5 rounded border animate-pulse"
             style={{
               color:           theme.status.connecting,
               borderColor:     theme.status.connecting,
               backgroundColor: 'rgba(210,153,34,0.08)',
             }}
           >
-            TEST MODE
+            TEST
           </span>
         )}
       </div>
 
       {/* Connection status + user */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2 min-w-0">
         {error && status !== 'connected' && (
-          <span className="text-xs truncate max-w-48" style={{ color: theme.status.connecting }}>
+          <span className="text-[10px] truncate max-w-32 hidden sm:inline" style={{ color: theme.status.connecting }}>
             {error}
           </span>
         )}
         <StatusDot status={status} />
-        <span className="text-xs font-mono" style={{ color: STATUS_COLOR[status] }}>
+        <span className="text-[10px] sm:text-xs font-mono whitespace-nowrap" style={{ color: STATUS_COLOR[status] }}>
           {STATUS_LABEL[status]}
         </span>
         {username && (
           <>
-            <span className="text-xs font-mono" style={{ color: theme.text.muted }}>|</span>
-            <span className="text-xs font-mono" style={{ color: theme.text.secondary }}>
+            <span className="text-xs font-mono hidden sm:inline" style={{ color: theme.text.muted }}>|</span>
+            <span className="text-[10px] sm:text-xs font-mono truncate max-w-20" style={{ color: theme.text.secondary }}>
               {username}
             </span>
             <button
               onClick={logout}
-              className="text-xs font-mono px-1.5 py-0.5 rounded transition-colors"
+              className="text-[10px] font-mono px-1 py-0.5 rounded transition-colors shrink-0"
               style={{
                 color:           theme.status.disconnected,
                 backgroundColor: theme.status.disconnected + '15',
@@ -131,12 +131,12 @@ function TradingTerminal() {
       <TopBar />
 
       <main
-        className="flex gap-2 p-2"
+        className="flex flex-col lg:flex-row gap-2 p-2 overflow-auto lg:overflow-hidden"
         style={{ height: 'calc(100vh - 40px)' }}
       >
         {/* ── Left: chart ── */}
         <div
-          className="rounded-lg overflow-hidden border"
+          className="rounded-lg overflow-hidden border min-h-[300px] lg:min-h-0"
           style={{ borderColor: theme.border, flex: '3 1 0', minWidth: 0 }}
         >
           <CandlestickChart />
@@ -144,8 +144,7 @@ function TradingTerminal() {
 
         {/* ── Right panel ── */}
         <div
-          className="flex flex-col gap-2 shrink-0"
-          style={{ width: '340px' }}
+          className="flex flex-col gap-2 shrink-0 w-full lg:w-[340px]"
         >
           {/* Portfolio */}
           <div
@@ -157,16 +156,16 @@ function TradingTerminal() {
 
           {/* Order Book */}
           <div
-            className="rounded-lg overflow-hidden border"
-            style={{ borderColor: theme.border, flex: '1 1 0', minHeight: 0 }}
+            className="rounded-lg overflow-hidden border min-h-[200px] lg:min-h-0"
+            style={{ borderColor: theme.border, flex: '1 1 0' }}
           >
             <OrderBook />
           </div>
 
           {/* Order Panel */}
           <div
-            className="rounded-lg overflow-hidden border"
-            style={{ borderColor: theme.border, flex: '1.4 1 0', minHeight: 0 }}
+            className="rounded-lg overflow-hidden border min-h-[300px] lg:min-h-0"
+            style={{ borderColor: theme.border, flex: '1.4 1 0' }}
           >
             <OrderPanel />
           </div>

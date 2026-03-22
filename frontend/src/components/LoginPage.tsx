@@ -35,11 +35,10 @@ export function LoginPage() {
     >
       <form
         onSubmit={handleSubmit}
-        className="flex flex-col gap-4 p-8 rounded-xl border"
+        className="flex flex-col gap-4 p-6 sm:p-8 rounded-xl border w-full max-w-[360px] mx-4"
         style={{
           backgroundColor: theme.bg.secondary,
           borderColor:     theme.border,
-          width:           360,
         }}
       >
         {/* Logo */}

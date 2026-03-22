@@ -17,7 +17,7 @@ const STATUS_COLOR: Record<OrderStatus, string> = {
 function StatusBadge({ status }: { status: OrderStatus }) {
   return (
     <span
-      className="text-xs font-mono px-1.5 py-px rounded"
+      className="text-[10px] font-mono px-1 py-px rounded whitespace-nowrap"
       style={{
         color:           STATUS_COLOR[status],
         backgroundColor: STATUS_COLOR[status] + '18',
@@ -39,40 +39,61 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
   });
   const sideColor = order.side === 'BUY' ? theme.chart.bull : theme.chart.bear;
   const canCancel = order.status === 'active' || order.status === 'pending';
-  // filled and canceled orders are terminal — no cancel button
 
   return (
     <div
-      className="grid gap-1 px-2 py-1.5 border-b text-xs font-mono"
-      style={{
-        borderColor: theme.border,
-        gridTemplateColumns: '42px 28px 52px 44px 1fr 54px',
-        alignItems: 'center',
-      }}
+      className="flex items-center gap-1.5 px-2 py-1.5 border-b text-[11px] font-mono"
+      style={{ borderColor: theme.border }}
     >
-      <span style={{ color: theme.text.muted }}>{time}</span>
-      <span style={{ color: sideColor, fontWeight: 600 }}>{order.side}</span>
-      <span style={{ color: theme.text.secondary }}>
+      <span className="shrink-0 w-[52px] tabular-nums" style={{ color: theme.text.muted }}>
+        {time}
+      </span>
+      <span className="shrink-0 w-[26px] font-semibold" style={{ color: sideColor }}>
+        {order.side === 'BUY' ? 'B' : 'S'}
+      </span>
+      <span className="shrink-0 w-[54px] tabular-nums truncate" style={{ color: theme.text.secondary }}>
         {order.price !== null ? `$${order.price.toFixed(2)}` : 'MKT'}
       </span>
-      <span style={{ color: theme.text.secondary }}>{order.qty}</span>
-      <StatusBadge status={order.status} />
-      {canCancel ? (
-        <button
-          onClick={() => onCancel(order.order_id)}
-          className="text-xs font-mono px-1.5 py-px rounded transition-colors"
-          style={{
-            color:           theme.status.disconnected,
-            backgroundColor: theme.status.disconnected + '15',
-            border:          `1px solid ${theme.status.disconnected}40`,
-            cursor:          'pointer',
-          }}
-        >
-          Cancel
-        </button>
-      ) : (
-        <span />
-      )}
+      <span className="shrink-0 w-[38px] tabular-nums text-right" style={{ color: theme.text.secondary }}>
+        {order.qty}
+      </span>
+      <span className="flex-1 min-w-0 flex justify-center">
+        <StatusBadge status={order.status} />
+      </span>
+      <span className="shrink-0 w-[44px] text-right">
+        {canCancel ? (
+          <button
+            onClick={() => onCancel(order.order_id)}
+            className="text-[10px] font-mono px-1 py-px rounded transition-colors"
+            style={{
+              color:           theme.status.disconnected,
+              backgroundColor: theme.status.disconnected + '15',
+              border:          `1px solid ${theme.status.disconnected}40`,
+              cursor:          'pointer',
+            }}
+          >
+            Cancel
+          </button>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
+// ── Column headers ───────────────────────────────────────────────────────────
+
+function OrderHeaders() {
+  return (
+    <div
+      className="flex items-center gap-1.5 px-2 py-1 shrink-0 border-b text-[10px] font-mono"
+      style={{ borderColor: theme.border, color: theme.text.muted }}
+    >
+      <span className="shrink-0 w-[52px]">Time</span>
+      <span className="shrink-0 w-[26px]">Side</span>
+      <span className="shrink-0 w-[54px]">Price</span>
+      <span className="shrink-0 w-[38px] text-right">Qty</span>
+      <span className="flex-1 text-center">Status</span>
+      <span className="shrink-0 w-[44px]" />
     </div>
   );
 }
@@ -80,7 +101,6 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
 // ── Order form ────────────────────────────────────────────────────────────────
 
 export function OrderPanel() {
-  // Selective subscriptions — each field re-renders only its own consumer
   const orders     = useOrderStore((s) => s.orders);
   const placing    = useOrderStore((s) => s.placing);
   const placeError = useOrderStore((s) => s.placeError);
@@ -243,7 +263,7 @@ export function OrderPanel() {
 
         {/* Error */}
         {placeError && (
-          <span className="text-xs font-mono" style={{ color: theme.status.disconnected }}>
+          <span className="text-xs font-mono break-words" style={{ color: theme.status.disconnected }}>
             {placeError}
           </span>
         )}
@@ -285,22 +305,7 @@ export function OrderPanel() {
           </span>
         </div>
 
-        {/* Column headers */}
-        <div
-          className="grid gap-1 px-2 py-1 shrink-0 border-b text-xs font-mono"
-          style={{
-            borderColor: theme.border,
-            color: theme.text.muted,
-            gridTemplateColumns: '42px 28px 52px 44px 1fr 54px',
-          }}
-        >
-          <span>Time</span>
-          <span>Side</span>
-          <span>Price</span>
-          <span>Qty</span>
-          <span>Status</span>
-          <span />
-        </div>
+        <OrderHeaders />
 
         <div className="flex-1 overflow-y-auto">
           {orders.length === 0 ? (

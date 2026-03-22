@@ -54,14 +54,14 @@ export function PortfolioWidget() {
         {rows.map((r) => (
           <div
             key={r.label}
-            className="flex items-center justify-between px-3 py-1 border-b"
+            className="flex items-center justify-between gap-2 px-3 py-1 border-b min-w-0"
             style={{ borderColor: theme.border }}
           >
-            <span className="text-xs font-mono" style={{ color: theme.text.muted }}>
+            <span className="text-[10px] sm:text-xs font-mono shrink-0" style={{ color: theme.text.muted }}>
               {r.label}
             </span>
             <span
-              className="text-xs font-mono font-semibold tabular-nums"
+              className="text-[10px] sm:text-xs font-mono font-semibold tabular-nums truncate"
               style={{ color: r.color }}
             >
               {r.value}

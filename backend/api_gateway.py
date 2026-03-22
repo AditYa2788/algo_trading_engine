@@ -233,6 +233,21 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
         logging.error(f"Redis queue failed: {e}")
         raise HTTPException(status_code=500, detail="Internal message broker error.")
 
+    # Persist user order for retrieval after page refresh
+    order_record = {
+        "order_id":  order_id,
+        "user_id":   user_id,
+        "side":      order.side,
+        "type":      order.type,
+        "price":     order.price,
+        "qty":       order.qty,
+        "timestamp": timestamp,
+        "status":    "active",
+    }
+    await redis_client.set(f"order:{order_id}", json.dumps(order_record), ex=86400)
+    await redis_client.lpush(f"user_orders:{user_id}", order_id)
+    await redis_client.ltrim(f"user_orders:{user_id}", 0, 99)
+
     return {"message": "Order queued successfully", "order_id": order_id, "timestamp": timestamp}
 
 
@@ -256,6 +271,18 @@ async def cancel_order(order_id: str, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail="Internal message broker error.")
 
     return {"message": "Cancel request queued", "order_id": order_id}
+
+
+@app.get("/api/orders")
+async def get_orders(user: dict = Depends(get_current_user)):
+    user_id = user["sub"]
+    order_ids = await redis_client.lrange(f"user_orders:{user_id}", 0, 99)
+    orders = []
+    for oid in order_ids:
+        raw = await redis_client.get(f"order:{oid}")
+        if raw:
+            orders.append(json.loads(raw))
+    return {"orders": orders}
 
 
 if __name__ == "__main__":

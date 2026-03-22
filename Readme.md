@@ -80,6 +80,12 @@ Open `http://localhost:5173`.
 > **Rule**: always start the engine before the generator so `BLPOP` is already waiting when
 > the first synthetic order hits the queue.
 
+### Resetting Redis (clean slate)
+
+Portfolios, persisted orders, queues, and trade history all live in Redis. To wipe state and
+start fresh: **`redis-cli FLUSHDB`** (local) or **`docker compose exec redis redis-cli FLUSHDB`**
+(Docker). See **[backend/README.md §2.4](backend/README.md#24-resetting-redis-fresh-portfolios-orders-queues)** for details and `docker compose down -v`.
+
 ### Python dependencies
 
 ```bash

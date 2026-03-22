@@ -37,7 +37,8 @@ backend/matching_engine.py   — OrderBook class: place_order, match_buy, match_
 backend/market_generator.py  — SyntheticMarketGenerator: calculate_next_price (GBM),
                                 generate_orders (crossing spread), run loop
 backend/api_gateway.py       — FastAPI: JWT auth (login/refresh/me), order placement with
-                                cash hold (HOLD_SCRIPT Lua), cancel, OrderRequest model
+                                cash hold (HOLD_SCRIPT Lua), cancel, GET /api/orders,
+                                persists orders to order:{id} + user_orders:{uid} in Redis
 backend/portfolio_service.py — Subscribes to TRADE/FILLED/CANCELED events. Updates cash,
                                 position, avg_cost, realized_pnl, held in Redis. Publishes
                                 PORTFOLIO events back to market_updates.
@@ -49,8 +50,9 @@ frontend/src/store/
                                 from httpOnly refresh cookie on page load)
   marketStore.ts             — Zustand: WebSocket lifecycle, all market data slices,
                                 startLiveMode / startTestMode, subscribeWithSelector
-  orderStore.ts              — Zustand: orders[], placeOrder, cancelOrder,
-                                _syncFilled, _syncCanceled, pendingFilledIds, userOrderIds
+  orderStore.ts              — Zustand: orders[], placeOrder, cancelOrder, fetchOrders
+                                (restores from server), _syncFilled, _syncCanceled,
+                                pendingFilledIds, userOrderIds. Cross-store sub on authStore.
   portfolioStore.ts          — Zustand: cash, held, position, avgCost, realizedPnl,
                                 fetchInitial, _sync. Cross-store subscriptions to
                                 marketStore.lastPortfolio and authStore.accessToken.
@@ -85,6 +87,8 @@ frontend/src/types/market.ts — TradeEvent, DepthEvent, CancelEvent, FilledEven
 | `trade_history` | List (capped 2000) | engine (LPUSH+LTRIM) | broadcaster (LRANGE on connect) |
 | `portfolio:{user_id}` | Hash | gateway (init + hold), portfolio_service (updates) | gateway (/auth/me), portfolio_service |
 | `order_hold:{order_id}` | String (JSON, TTL 24h) | gateway (on BUY LIMIT) | portfolio_service (on FILLED/CANCELED) |
+| `order:{order_id}` | String (JSON, TTL 24h) | gateway (on placement) | gateway (GET /api/orders), portfolio_service (status update) |
+| `user_orders:{user_id}` | List (capped 100) | gateway (LPUSH on placement) | gateway (LRANGE for GET /api/orders) |
 
 Portfolio hash fields: `cash`, `position`, `avg_cost`, `realized_pnl`, `held`
 
@@ -204,6 +208,15 @@ All events share `{ "event": "<TYPE>", ...fields }`:
 | Portfolio resets on re-login | `HSETNX` not used (would overwrite), or `/auth/me` not called after refresh |
 | Hold not released | Portfolio service not watching FILLED/CANCELED, or `order_hold:` key expired/missing |
 | "Insufficient cash" error on valid order | Held amount not released after cancel — check `order_hold:*` keys |
+| Orders disappear on refresh | `fetchOrders()` not called after session restore, or `order:{id}` TTL expired |
+
+---
+
+## Resetting Redis (fresh data)
+
+All durable state (portfolios, persisted orders, queues, trade history) lives in Redis. Wipe it with
+`redis-cli FLUSHDB` (local) or `docker compose exec redis redis-cli FLUSHDB` (Docker). Full details:
+**[backend/README.md §2.4](backend/README.md#24-resetting-redis-fresh-portfolios-orders-queues)**.
 
 ---
 

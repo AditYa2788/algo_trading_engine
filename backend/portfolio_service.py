@@ -161,11 +161,29 @@ def _handle_trade(r, payload):
         logging.info(f"SELL {volume}@${price:.2f} → {seller_id[:12]}… cash=${p['cash']:.2f} pos={p['position']}")
 
 
+def _update_order_status(r, order_id, new_status):
+    """Update persisted order record status in Redis (if it exists)."""
+    order_key = f"order:{order_id}"
+    raw = r.get(order_key)
+    if not raw:
+        return
+    try:
+        record = json.loads(raw)
+        record["status"] = new_status
+        ttl = r.ttl(order_key)
+        r.set(order_key, json.dumps(record), ex=max(ttl, 3600))
+    except (json.JSONDecodeError, TypeError):
+        pass
+
+
 def _handle_hold_release(r, payload, event_type):
-    """Release cash hold on FILLED or CANCELED."""
+    """Release cash hold on FILLED or CANCELED, and update order status."""
     order_id = payload.get('order_id')
     if not order_id:
         return
+
+    new_status = "filled" if event_type == "FILLED" else "canceled"
+    _update_order_status(r, order_id, new_status)
 
     result = _release_hold(r, order_id)
     if not result:

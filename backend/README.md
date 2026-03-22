@@ -11,6 +11,7 @@ an order from submission to a live WebSocket frame.
 
 1. [High-Level Architecture](#1-high-level-architecture)
 2. [Redis as the Central Nervous System](#2-redis-as-the-central-nervous-system)
+   - 2.4 [Resetting Redis (fresh state)](#24-resetting-redis-fresh-portfolios-orders-queues)
 3. [Service-by-Service Reference](#3-service-by-service-reference)
    - 3.1 [Matching Engine (`matching_engine.py`)](#31-matching-engine-matching_enginepy)
    - 3.2 [Synthetic Market Generator (`market_generator.py`)](#32-synthetic-market-generator-market_generatorpy)
@@ -118,6 +119,37 @@ waiting for live trades to accumulate.
 
 Because `LPUSH` prepends, the list is always newest-first. The broadcaster reverses the slice before
 sending so the client receives trades in chronological order.
+
+### 2.4 Resetting Redis (fresh portfolios, orders, queues)
+
+All exchange state lives in Redis: the order queue, pub/sub is ephemeral, but **hashes and lists**
+(portfolios, `user_orders:*`, `order:*`, `order_hold:*`, `trade_history`, etc.) persist until
+cleared. To wipe everything and start from a clean slate (e.g. before a demo or after testing):
+
+**Local `redis-server` (default DB 0):**
+
+```bash
+redis-cli FLUSHDB
+```
+
+**Docker Compose** (service name `redis`, same DB as `REDIS_DB` in `.env`, usually `0`):
+
+```bash
+docker compose exec redis redis-cli FLUSHDB
+```
+
+Optional — also delete the named volume so the on-disk AOF file is gone (full reset):
+
+```bash
+docker compose down -v
+docker compose up --build
+```
+
+After `FLUSHDB`, restart or let services reconnect; the next login re-seeds portfolios via `HSETNX`,
+and the matching engine’s in-memory LOB is empty until new orders arrive.
+
+> **Remember:** `FLUSHDB` affects only the selected logical database (`SELECT n`). This project uses
+> `REDIS_DB` (default `0`).
 
 ---
 
@@ -286,7 +318,8 @@ matching engine directly.
 | `POST` | `/auth/login` | — | `{"username", "password"}` | Validates credentials; returns `access_token`, `user_id`, `username`; sets refresh cookie; `HSETNX` portfolio hash if new |
 | `POST` | `/auth/refresh` | Cookie `refresh_token` | — | Issues a new access token (same `sub` / `username`) |
 | `GET` | `/auth/me` | Bearer | — | Returns `user_id`, `username`, and current `portfolio` from Redis hash `portfolio:{user_id}` |
-| `POST` | `/api/orders` | Bearer | `OrderRequest` JSON body | Sets `user_id` from JWT `sub`; RPUSHes `action=PLACE` to `incoming_orders`; returns `order_id`, `timestamp` |
+| `POST` | `/api/orders` | Bearer | `OrderRequest` JSON body | Sets `user_id` from JWT `sub`; holds cash for BUY LIMIT; RPUSHes to `incoming_orders`; persists to `order:{id}` + `user_orders:{uid}`; returns `order_id`, `timestamp` |
+| `GET` | `/api/orders` | Bearer | — | Returns last 100 orders for the authenticated user from Redis (`user_orders:{uid}` → `order:{id}`) |
 | `DELETE` | `/api/orders/{order_id}` | Bearer | — | RPUSHes `action=CANCEL` with `user_id` from JWT to `incoming_orders` |
 
 #### Pydantic Validation (`OrderRequest`)

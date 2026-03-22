@@ -115,11 +115,15 @@ Owns the user's order list and HTTP communication with the API gateway. The gate
 trading identity from the JWT (`Authorization: Bearer`); `placeOrder` does **not** send a
 client-generated `user_id` in the request body.
 
+**Orders are persisted server-side** in Redis (`order:{order_id}` + `user_orders:{user_id}`).
+On login or session restore, `fetchOrders()` calls `GET /api/orders` and restores the full
+order list (up to 100 most recent, TTL 24h). This means orders survive page refreshes.
+
 **State shape:**
 
 | Field | Type | Description |
 |---|---|---|
-| `orders` | `MyOrder[]` | All orders placed this session |
+| `orders` | `MyOrder[]` | All user orders (restored from server + new this session) |
 | `placing` | `boolean` | True while the HTTP POST is in-flight |
 | `placeError` | `string \| null` | Last order placement error |
 
@@ -135,7 +139,7 @@ pending  →  active  →  filled    (fully matched by engine)
 
 ```typescript
 const pendingFilledIds = new Set<string>();  // FILLED events received before HTTP 201
-const userOrderIds     = new Set<string>();  // all order_ids placed this session
+const userOrderIds     = new Set<string>();  // all known order_ids (restored + new)
 ```
 
 These live outside Zustand deliberately. Every FILLED event for a synthetic order (~80+/sec)
@@ -169,6 +173,10 @@ useMarketStore.subscribe(
   (state) => state.lastCanceled,
   (lastCanceled) => useOrderStore.getState()._syncCanceled(lastCanceled.order_id),
 );
+// On login/session restore: fetch persisted orders from server
+useAuthStore.subscribe((state) => {
+  if (state.accessToken) useOrderStore.getState().fetchOrders();
+});
 ```
 
 These fire synchronously on each WebSocket message — no component or effect wiring needed.

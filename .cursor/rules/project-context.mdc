@@ -44,6 +44,8 @@ Generator + Gateway → Redis List (incoming_orders) → Matching Engine
 - `trade_history` — List capped at 2000, LPUSH+LTRIM by engine, LRANGE by broadcaster on connect
 - `portfolio:{user_id}` — Hash (cash, position, avg_cost, realized_pnl, held)
 - `order_hold:{order_id}` — String JSON (user_id, amount), TTL 24h, set by gateway, released by portfolio_service
+- `order:{order_id}` — String JSON (full order record), TTL 24h, set by gateway, status updated by portfolio_service
+- `user_orders:{user_id}` — List of order_ids (capped 100), LPUSH by gateway, LRANGE for GET /api/orders
 
 ### Authentication & Portfolio
 - JWT access token (15 min, JS memory) + refresh token (7 day, httpOnly cookie path=/auth)

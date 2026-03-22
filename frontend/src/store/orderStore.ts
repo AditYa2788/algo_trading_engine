@@ -43,6 +43,7 @@ interface OrderState {
   placeError:  string | null;
   placeOrder:  (params: PlaceOrderParams) => Promise<void>;
   cancelOrder: (order_id: string) => Promise<void>;
+  fetchOrders: () => Promise<void>;
   _syncFilled:   (order_id: string) => void;
   _syncCanceled: (order_id: string) => void;
 }
@@ -54,20 +55,54 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   placing:    false,
   placeError: null,
 
+  fetchOrders: async () => {
+    try {
+      const res = await axios.get<{
+        orders: Array<{
+          order_id: string;
+          side: OrderSide;
+          type: OrderType;
+          price: number | null;
+          qty: number;
+          timestamp: number;
+          status: string;
+        }>;
+      }>(`${API_URL}/api/orders`);
+
+      const fetched: MyOrder[] = res.data.orders.map((o) => {
+        userOrderIds.add(o.order_id);
+        return {
+          order_id:  o.order_id,
+          side:      o.side,
+          type:      o.type,
+          price:     o.price,
+          qty:       o.qty,
+          timestamp: o.timestamp,
+          status:    (o.status as OrderStatus) ?? 'active',
+        };
+      });
+
+      set({ orders: fetched });
+      orderLog.info(`Restored ${fetched.length} orders from server`);
+    } catch (err) {
+      orderLog.warn('Failed to fetch orders from server', err);
+    }
+  },
+
   _syncFilled: (order_id: string) => {
     pendingFilledIds.add(order_id);
     if (!userOrderIds.has(order_id)) return;
 
     const inStore = get().orders.some((o) => o.order_id === order_id);
     if (inStore) {
-      orderLog.info(`✔ FILLED confirmed for order ${order_id} — status → filled`);
+      orderLog.info(`FILLED confirmed for order ${order_id} — status → filled`);
       set((s) => ({
         orders: s.orders.map((o) =>
           o.order_id === order_id ? { ...o, status: 'filled' } : o,
         ),
       }));
     } else {
-      orderLog.info(`✔ FILLED buffered for order ${order_id} — HTTP 201 not yet received`);
+      orderLog.info(`FILLED buffered for order ${order_id} — HTTP 201 not yet received`);
     }
   },
 
@@ -76,14 +111,14 @@ export const useOrderStore = create<OrderState>((set, get) => ({
 
     const inStore = get().orders.some((o) => o.order_id === order_id);
     if (inStore) {
-      orderLog.info(`✖ CANCELED confirmed for order ${order_id} — status → canceled`);
+      orderLog.info(`CANCELED confirmed for order ${order_id} — status → canceled`);
       set((s) => ({
         orders: s.orders.map((o) =>
           o.order_id === order_id ? { ...o, status: 'canceled' } : o,
         ),
       }));
     } else {
-      orderLog.warn(`✖ CANCELED received for order ${order_id} — not found in local list`);
+      orderLog.warn(`CANCELED received for order ${order_id} — not found in local list`);
     }
   },
 
@@ -178,7 +213,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
 
 // ── Cross-store subscriptions ─────────────────────────────────────────────────
 
-orderLog.info('Cross-store subscriptions active (FILLED + CANCELED)');
+orderLog.info('Cross-store subscriptions active (FILLED + CANCELED + auth)');
 
 useMarketStore.subscribe(
   (state) => state.lastFilled,
@@ -199,3 +234,13 @@ useMarketStore.subscribe(
     useOrderStore.getState()._syncCanceled(lastCanceled.order_id);
   },
 );
+
+// Fetch persisted orders after login or session restore
+let prevAuthToken: string | null = null;
+useAuthStore.subscribe((state) => {
+  const token = state.accessToken;
+  if (token && token !== prevAuthToken) {
+    useOrderStore.getState().fetchOrders();
+  }
+  prevAuthToken = token;
+});

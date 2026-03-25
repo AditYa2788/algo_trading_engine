@@ -1,0 +1,20 @@
+# ── Stage 1: Build the React Frontend ─────────────────────────────────────────
+FROM oven/bun:1 AS frontend-builder
+WORKDIR /app
+
+# Copy package files and install dependencies
+COPY frontend/package.json frontend/bun.lock ./
+RUN bun install --frozen-lockfile
+
+# Copy the rest of the frontend source (INCLUDING the .env file) and build
+COPY frontend/ .
+RUN bun run build
+
+# ── Stage 2: The Unified Caddy Edge & Web Server ──────────────────────────────
+FROM caddy:2-alpine
+
+# Copy the compiled static assets into Caddy
+COPY --from=frontend-builder /app/dist /srv/frontend
+
+# Copy the updated routing configuration
+COPY Caddyfile /etc/caddy/Caddyfile

@@ -1,15 +1,37 @@
-services:
+version: '3.8'
 
-  # ── 1. Message Broker ────────────────────────────────────────────────────────
+networks:
+  public_net:   # Accessible via Caddy
+  internal_net: # Backend microservices and DB communication only
+
+services:
+  # ── 1. EDGE PROXY & FRONTEND SERVER ─────────────────────────────────────────
+  caddy:
+    build:
+      context: .
+      dockerfile: Dockerfile.caddy
+    container_name: nextbull_caddy
+    ports:
+      - "80:80"
+    networks:
+      - public_net
+      - internal_net
+    depends_on:
+      - gateway
+      - broadcaster
+    restart: unless-stopped
+
+  # ── 2. DATA LAYER ───────────────────────────────────────────────────────────
   redis:
     image: redis:7-alpine
     container_name: nextbull_redis
-    # AOF persistence: every write is fsynced — survives container restarts
     command: redis-server --appendonly yes --loglevel warning
-    ports:
-      - "6379:6379"
+    expose:
+      - "6379" # Only exposed to internal_net
     volumes:
       - redis_data:/data
+    networks:
+      - internal_net
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -17,7 +39,7 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # ── 2. Matching Engine ────────────────────────────────────────────────────────
+  # ── 3. BACKEND MICROSERVICES ────────────────────────────────────────────────
   engine:
     build:
       context: ./backend
@@ -26,12 +48,17 @@ services:
     command: python matching_engine.py
     environment:
       - REDIS_HOST=redis
+    networks:
+      - internal_net
     depends_on:
       redis:
         condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '0.80' # CPU priority for the matching engine
     restart: unless-stopped
 
-  # ── 3. Market Generator ───────────────────────────────────────────────────────
   generator:
     build:
       context: ./backend
@@ -40,6 +67,8 @@ services:
     command: python market_generator.py
     environment:
       - REDIS_HOST=redis
+    networks:
+      - internal_net
     depends_on:
       redis:
         condition: service_healthy
@@ -47,24 +76,25 @@ services:
         condition: service_started
     restart: unless-stopped
 
-  # ── 4. API Gateway ────────────────────────────────────────────────────────────
   gateway:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: nextbull_gateway
-    command: python api_gateway.py
-    ports:
-      - "8080:8080"
+    command: uvicorn api_gateway:app --host 0.0.0.0 --port 8080
+    expose:
+      - "8080"
     environment:
       - REDIS_HOST=redis
       - JWT_SECRET=${JWT_SECRET:-synth-bull-dev-secret-change-in-prod}
+    networks:
+      - public_net
+      - internal_net
     depends_on:
       redis:
         condition: service_healthy
     restart: unless-stopped
 
-  # ── 4b. Portfolio Service ──────────────────────────────────────────────────────
   portfolio:
     build:
       context: ./backend
@@ -73,6 +103,8 @@ services:
     command: python portfolio_service.py
     environment:
       - REDIS_HOST=redis
+    networks:
+      - internal_net
     depends_on:
       redis:
         condition: service_healthy
@@ -80,48 +112,64 @@ services:
         condition: service_started
     restart: unless-stopped
 
-  # ── 5. WebSocket Broadcaster ──────────────────────────────────────────────────
   broadcaster:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: nextbull_broadcaster
-    command: python websocket_server.py
-    ports:
-      - "8000:8000"
+    command: uvicorn websocket_server:app --host 0.0.0.0 --port 8000
+    expose:
+      - "8000"
     environment:
       - REDIS_HOST=redis
+    networks:
+      - public_net
+      - internal_net
     depends_on:
       redis:
         condition: service_healthy
     restart: unless-stopped
 
-  # ── 6. Frontend (Vite dev server) ─────────────────────────────────────────────
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    container_name: nextbull_frontend
-    ports:
-      - "5173:5173"
+  # ── 4. OBSERVABILITY STACK ──────────────────────────────────────────────────
+  redis_exporter:
+    image: oliver006/redis_exporter:alpine
+    container_name: nextbull_redis_exporter
     environment:
-      # Browser-side vars — must point to host-mapped ports, not container names,
-      # because the browser runs on the host machine, not inside Docker.
-      - VITE_API_URL=http://localhost:8080
-      - VITE_WS_URL=ws://localhost:8000/ws/market
-      - VITE_SYMBOL=SYNTH
-      - VITE_TEST_MODE=false
-      - VITE_LOG_DEBUG=false
-    depends_on:
-      - gateway
-      - broadcaster
-    # Hot-reload: mount source dirs; anonymous volume keeps container node_modules intact
+      - REDIS_ADDR=redis://redis:6379
+    networks:
+      - internal_net
+    expose:
+      - "9121"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: nextbull_prometheus
     volumes:
-      - ./frontend/src:/app/src
-      - ./frontend/public:/app/public
-      - ./frontend/index.html:/app/index.html
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+    networks:
+      - internal_net
+    expose:
+      - "9090"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    container_name: nextbull_grafana
+    networks:
+      - public_net
+      - internal_net
+    expose:
+      - "3000"
+    environment:
+      - GF_SERVER_ROOT_URL=http://localhost/grafana
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
+    volumes:
+      - grafana_data:/var/lib/grafana
     restart: unless-stopped
 
 volumes:
-  # Named volume so Redis data persists across `docker-compose down` / restarts
   redis_data:
+  grafana_data:

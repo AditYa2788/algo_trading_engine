@@ -78,14 +78,22 @@ class OrderBook:
 
     def match_buy(self, buy_order, order_type):
         remaining_qty = buy_order['qty']
-        # Market orders have infinite willingness to pay
-        buy_price = buy_order.get('price', float('inf')) if order_type == "MARKET" else buy_order['price']
-
         available_ask_prices = sorted(self.asks.keys())
 
+        if order_type == "MARKET":
+            if not available_ask_prices:
+                logging.warning(f"Market Buy {buy_order.get('order_id')} canceled: Book empty, cannot calculate protection price.")
+                return
+            # Slippage Protection: 5% worse than best ask
+            best_ask = available_ask_prices[0]
+            buy_price = round(best_ask * 1.05, 2)
+            buy_order['price'] = buy_price
+        else:
+            buy_price = buy_order['price']
+
         for ask_price in available_ask_prices:
-            # For Limit orders, stop if the ask is too expensive
-            if order_type == "LIMIT" and ask_price > buy_price:
+            # For both Limit and protected Market orders, stop if the ask is too expensive
+            if ask_price > buy_price:
                 break 
             if remaining_qty <= 0:
                 break
@@ -136,28 +144,35 @@ class OrderBook:
         if taker_filled > 0:
             if remaining_qty == 0:
                 self._publish_filled(buy_order)
-            elif order_type == "MARKET":
-                self._publish_filled(buy_order)
 
-        # Only add to the book if it's a Limit Order with remaining qty
+        # Add to the book if there is remaining qty (applies to both LIMIT and protected MARKET)
         if remaining_qty > 0:
-            if order_type == "LIMIT":
-                buy_order['qty'] = remaining_qty
-                if buy_price not in self.bids:
-                    self.bids[buy_price] = deque()
-                self.bids[buy_price].append(buy_order)
-            else:
-                logging.info(f"Market Buy partially filled. Remaining {remaining_qty} canceled.")
+            buy_order['qty'] = remaining_qty
+            if buy_price not in self.bids:
+                self.bids[buy_price] = deque()
+            self.bids[buy_price].append(buy_order)
+            
+            if order_type == "MARKET":
+                logging.info(f"Market Buy hit 5% slippage protection. Converted to LIMIT at ${buy_price:.2f}. Remaining {remaining_qty} resting.")
 
     def match_sell(self, sell_order, order_type):
         remaining_qty = sell_order['qty']
-        # Market orders have zero minimum price
-        sell_price = sell_order.get('price', 0.0) if order_type == "MARKET" else sell_order['price']
-
         available_bid_prices = sorted(self.bids.keys(), reverse=True)
 
+        if order_type == "MARKET":
+            if not available_bid_prices:
+                logging.warning(f"Market Sell {sell_order.get('order_id')} canceled: Book empty, cannot calculate protection price.")
+                return
+            # Slippage Protection: 5% worse than best bid
+            best_bid = available_bid_prices[0]
+            sell_price = round(best_bid * 0.95, 2)
+            sell_order['price'] = sell_price
+        else:
+            sell_price = sell_order['price']
+
         for bid_price in available_bid_prices:
-            if order_type == "LIMIT" and bid_price < sell_price:
+            # For both Limit and protected Market orders, stop if the bid is too low
+            if bid_price < sell_price:
                 break
             if remaining_qty <= 0:
                 break
@@ -208,18 +223,16 @@ class OrderBook:
         if taker_filled > 0:
             if remaining_qty == 0:
                 self._publish_filled(sell_order)
-            elif order_type == "MARKET":
-                self._publish_filled(sell_order)
 
-        # Only add to the book if it's a Limit Order with remaining qty
+        # Add to the book if there is remaining qty (applies to both LIMIT and protected MARKET)
         if remaining_qty > 0:
-            if order_type == "LIMIT":
-                sell_order['qty'] = remaining_qty
-                if sell_price not in self.asks:
-                    self.asks[sell_price] = deque()
-                self.asks[sell_price].append(sell_order)
-            else:
-                logging.info(f"Market Sell partially filled. Remaining {remaining_qty} canceled.")
+            sell_order['qty'] = remaining_qty
+            if sell_price not in self.asks:
+                self.asks[sell_price] = deque()
+            self.asks[sell_price].append(sell_order)
+            
+            if order_type == "MARKET":
+                logging.info(f"Market Sell hit 5% slippage protection. Converted to LIMIT at ${sell_price:.2f}. Remaining {remaining_qty} resting.")
 
     def execute_trade(self, price, qty, buyer_id=None, seller_id=None):
         ts = time.time()

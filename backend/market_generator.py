@@ -31,7 +31,8 @@ class SyntheticMarketGenerator:
     def __init__(self, symbol, initial_price=100.0, mu=0.0001, sigma=0.001):
         self.symbol = symbol
         self.S_t = initial_price
-        self.mu = mu
+        self.S_bar = initial_price # Baseline price for mean reversion
+        self.theta = 0.0005        # Speed of mean reversion
         self.sigma = sigma
         
         try:
@@ -43,8 +44,11 @@ class SyntheticMarketGenerator:
             exit(1)
 
     def calculate_next_price(self, dt=1):
+        # 1. Mean Reversion Logic: mu_t = theta * (S_bar - S_t)
+        dynamic_mu = self.theta * (self.S_bar - self.S_t)
+        
         Z = np.random.standard_normal()
-        drift = (self.mu - (self.sigma ** 2) / 2) * dt
+        drift = (dynamic_mu - (self.sigma ** 2) / 2) * dt
         diffusion = self.sigma * np.sqrt(dt) * Z
         self.S_t = self.S_t * np.exp(drift + diffusion)
         return self.S_t
@@ -52,8 +56,18 @@ class SyntheticMarketGenerator:
     def generate_orders(self, base_price, num_orders=3):
         orders = []
         for _ in range(num_orders):
-            # BUY orders priced above base so they cross resting asks and execute
-            bid_price = round(base_price * (1 + random.uniform(0.0001, 0.001)), 2)
+            # 2. Maker vs Taker Logic (70% Maker to build book, 30% Taker to generate trades)
+            is_maker = random.random() < 0.7 
+            
+            if is_maker:
+                # MAKER: Bids below base, Asks above base (provides liquidity)
+                bid_price = round(base_price * (1 - random.uniform(0.0001, 0.003)), 2)
+                ask_price = round(base_price * (1 + random.uniform(0.0001, 0.003)), 2)
+            else:
+                # TAKER: Bids above base, Asks below base (crosses spread, executes trades)
+                bid_price = round(base_price * (1 + random.uniform(0.0001, 0.001)), 2)
+                ask_price = round(base_price * (1 - random.uniform(0.0001, 0.001)), 2)
+
             bid_qty = random.randint(1, 100)
             orders.append({
                 "order_id": str(uuid.uuid4()),
@@ -65,8 +79,6 @@ class SyntheticMarketGenerator:
                 "status": "ACTIVE"
             })
 
-            # SELL orders priced below base so they cross resting bids and execute
-            ask_price = round(base_price * (1 - random.uniform(0.0001, 0.001)), 2)
             ask_qty = random.randint(1, 100)
             orders.append({
                 "order_id": str(uuid.uuid4()),

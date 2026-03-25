@@ -10,6 +10,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.caddy
+      args:
+        - FRONTEND_ENV=${FRONTEND_ENV:-prod}
     container_name: nextbull_caddy
     ports:
       - "80:80"
@@ -46,8 +48,8 @@ services:
       dockerfile: Dockerfile
     container_name: nextbull_engine
     command: python matching_engine.py
-    environment:
-      - REDIS_HOST=redis
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
     networks:
       - internal_net
     depends_on:
@@ -65,8 +67,8 @@ services:
       dockerfile: Dockerfile
     container_name: nextbull_generator
     command: python market_generator.py
-    environment:
-      - REDIS_HOST=redis
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
     networks:
       - internal_net
     depends_on:
@@ -84,9 +86,8 @@ services:
     command: uvicorn api_gateway:app --host 0.0.0.0 --port 8080
     expose:
       - "8080"
-    environment:
-      - REDIS_HOST=redis
-      - JWT_SECRET=${JWT_SECRET:-synth-bull-dev-secret-change-in-prod}
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
     networks:
       - public_net
       - internal_net
@@ -101,8 +102,8 @@ services:
       dockerfile: Dockerfile
     container_name: nextbull_portfolio
     command: python portfolio_service.py
-    environment:
-      - REDIS_HOST=redis
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
     networks:
       - internal_net
     depends_on:
@@ -120,8 +121,8 @@ services:
     command: uvicorn websocket_server:app --host 0.0.0.0 --port 8000
     expose:
       - "8000"
-    environment:
-      - REDIS_HOST=redis
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
     networks:
       - public_net
       - internal_net
@@ -153,6 +154,15 @@ services:
       - internal_net
     expose:
       - "9090"
+    restart: unless-stopped
+
+  pushgateway:
+    image: prom/pushgateway:latest
+    container_name: nextbull_pushgateway
+    networks:
+      - internal_net
+    expose:
+      - "9091"
     restart: unless-stopped
 
   grafana:

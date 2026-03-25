@@ -43,7 +43,9 @@ backend/portfolio_service.py — Subscribes to TRADE/FILLED/CANCELED events. Upd
                                 position, avg_cost, realized_pnl, held in Redis. Publishes
                                 PORTFOLIO events back to market_updates.
 backend/websocket_server.py  — ConnectionManager, redis_listener, /ws/market endpoint
-backend/.env.example         — All configurable env vars for all five services
+backend/.env.example         — Backend env template
+backend/.env.local           — Backend local/dev profile
+backend/.env.prod            — Backend deployment profile
 
 frontend/src/store/
   authStore.ts               — Zustand: login, logout, refresh, init (auto-restore session
@@ -222,14 +224,14 @@ All durable state (portfolios, persisted orders, queues, trade history) lives in
 
 ## Env Config Quick Reference
 
-Backend (all in `backend/.env`, loaded via python-dotenv):
+Backend (profile files `backend/.env.local` for dev, `backend/.env.prod` for deployment):
 `REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`, `REDIS_PUBSUB_CHANNEL`, `DEFAULT_SYMBOL`,
 `GATEWAY_PORT` (8080), `BROADCASTER_PORT` (8000), `WS_HISTORY_LIMIT` (1000),
 `TRADE_HISTORY_CAP` (2000), `ORDER_BOOK_DEPTH` (10),
 `MARKET_INITIAL_PRICE` (150), `MARKET_MU` (0.00005), `MARKET_SIGMA` (0.0015), `MARKET_TICK_S` (0.1),
 `JWT_SECRET`, `STARTING_CAPITAL` (100000)
 
-Frontend (in `frontend/.env`):
+Frontend (profile files `frontend/.env.local` for dev, `frontend/.env.prod` for deployment build):
 `VITE_WS_URL`, `VITE_API_URL`, `VITE_SYMBOL`, `VITE_TEST_MODE`, `VITE_LOG_DEBUG`
 
 ---

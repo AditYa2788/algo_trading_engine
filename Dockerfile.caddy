@@ -1,13 +1,15 @@
 # ── Stage 1: Build the React Frontend ─────────────────────────────────────────
 FROM oven/bun:1 AS frontend-builder
 WORKDIR /app
+ARG FRONTEND_ENV=prod
 
 # Copy package files and install dependencies
 COPY frontend/package.json frontend/bun.lock ./
 RUN bun install --frozen-lockfile
 
-# Copy the rest of the frontend source (INCLUDING the .env file) and build
+# Copy frontend source, select env file by build arg, then build
 COPY frontend/ .
+RUN cp ".env.${FRONTEND_ENV}" .env
 RUN bun run build
 
 # ── Stage 2: The Unified Caddy Edge & Web Server ──────────────────────────────

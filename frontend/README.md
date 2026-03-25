@@ -488,7 +488,10 @@ All loggers are in `src/utils/logger.ts`. Debug logs are hidden unless `VITE_LOG
 
 ## 8. Environment Variables
 
-Defined in `frontend/.env` (copy from `.env.example`):
+Defined in profile files:
+- local/dev: `frontend/.env.local`
+- deployment build: `frontend/.env.prod`
+- baseline template: `frontend/.env.example`
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -497,6 +500,17 @@ Defined in `frontend/.env` (copy from `.env.example`):
 | `VITE_SYMBOL` | `SYNTH` | Trading symbol sent in order payloads |
 | `VITE_TEST_MODE` | `false` | `true` disables WebSocket; uses fake ticker |
 | `VITE_LOG_DEBUG` | `false` | `true` enables debug-level logs in console |
+
+### Production Note (Domain + SSL)
+
+If you deploy behind Caddy with HTTPS, WebSocket must use `wss://` and your public domain:
+
+- Example: `wss://example.com/ws/market`
+
+Because the Docker build bakes these values into the static frontend bundle, you must rebuild the
+frontend image after changing `VITE_WS_URL`.
+
+For full domain + SSL setup, see [`../Deployment.md`](../Deployment.md).
 
 ---
 

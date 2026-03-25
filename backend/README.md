@@ -11,7 +11,7 @@ an order from submission to a live WebSocket frame.
 
 1. [High-Level Architecture](#1-high-level-architecture)
 2. [Redis as the Central Nervous System](#2-redis-as-the-central-nervous-system)
-   - 2.4 [Resetting Redis (fresh state)](#24-resetting-redis-fresh-portfolios-orders-queues)
+   - 2.4 [Resetting Redis (fresh portfolios, orders, queues)](#24-resetting-redis-fresh-portfolios-orders-queues)
 3. [Service-by-Service Reference](#3-service-by-service-reference)
    - 3.1 [Matching Engine (`matching_engine.py`)](#31-matching-engine-matching_enginepy)
    - 3.2 [Synthetic Market Generator (`market_generator.py`)](#32-synthetic-market-generator-market_generatorpy)
@@ -545,8 +545,12 @@ websocket_server.py
 
 ## 6. Configuration & Environment Variables
 
-All services load `backend/.env` at startup via `python-dotenv`. Copy `.env.example` to `.env`
-to override defaults.
+Services load profile-based env files via `backend/env_loader.py`:
+- local/dev: `backend/.env.local`
+- deployment: `backend/.env.prod`
+- optional legacy fallback: `backend/.env`
+
+Copy `backend/.env.example` to both profile files and adjust values per environment.
 
 | Variable | Default | Used by |
 |---|---|---|
@@ -566,6 +570,15 @@ to override defaults.
 | `MARKET_MU` | `0.00005` | Generator (GBM drift μ) |
 | `MARKET_SIGMA` | `0.0015` | Generator (GBM volatility σ) |
 | `MARKET_TICK_S` | `0.1` | Generator (sleep between ticks, seconds) |
+| `PUSHGATEWAY_URL` | (unset) | Engine / Generator / Portfolio (push metrics) |
+| `METRICS_PUSH_INTERVAL_SEC` | `10` | Engine / Generator / Portfolio (push cadence) |
+| `BLPOP_TIMEOUT_SEC` | `1` | Matching Engine (periodic Pushgateway flush) |
+
+Metrics export:
+- API Gateway exposes `GET /metrics` (Prometheus job: `api_gateway`)
+- WebSocket Broadcaster exposes `GET /metrics` (Prometheus job: `broadcaster`)
+- Matching Engine / Market Generator / Portfolio Service push metrics to Pushgateway
+  using `prometheus_client` (no HTTP `/metrics` server in those processes)
 
 ---
 
@@ -638,7 +651,7 @@ Typical local development: open **six terminals** (or run some processes under a
 | 5 | `python3 backend/portfolio_service.py` |
 | 6 | `python3 backend/api_gateway.py` |
 
-Ensure `backend/.env` exists (copy from `backend/.env.example`). Order of terminals 4–6 is flexible
+Ensure `backend/.env.local` exists (copy from `backend/.env.example`). Order of terminals 4–6 is flexible
 once Redis and the engine are up; the portfolio service only needs live `TRADE` traffic on Pub/Sub.
 
 ---

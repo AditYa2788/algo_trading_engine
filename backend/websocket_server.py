@@ -2,12 +2,13 @@ import os
 import asyncio
 import json
 import logging
-from pathlib import Path
-from dotenv import load_dotenv
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Response
 import redis.asyncio as redis
 
-load_dotenv(Path(__file__).parent / '.env')
+from prometheus_client import Counter, Gauge, CollectorRegistry, generate_latest, CONTENT_TYPE_LATEST
+from env_loader import load_backend_env
+
+load_backend_env()
 
 REDIS_HOST          = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT          = int(os.getenv('REDIS_PORT', '6379'))
@@ -20,6 +21,39 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s | BROADCASTER | %(me
 
 app = FastAPI()
 
+# Broadcaster metrics are exposed via /metrics (Prometheus scrapes this container).
+_REGISTRY = CollectorRegistry()
+BROADCASTER_ACTIVE_CONNECTIONS = Gauge(
+    "broadcaster_active_connections",
+    "Number of active WebSocket clients connected to the broadcaster",
+    registry=_REGISTRY,
+)
+BROADCASTER_REDIS_MESSAGES_TOTAL = Counter(
+    "broadcaster_redis_messages_total",
+    "Redis pub/sub messages received by the broadcaster",
+    registry=_REGISTRY,
+)
+BROADCASTER_BROADCAST_TOTAL = Counter(
+    "broadcaster_broadcast_total",
+    "Number of messages broadcast to all connected clients",
+    registry=_REGISTRY,
+)
+BROADCASTER_BROADCAST_ERRORS_TOTAL = Counter(
+    "broadcaster_broadcast_errors_total",
+    "Number of per-client broadcast failures",
+    registry=_REGISTRY,
+)
+BROADCASTER_HISTORY_FRAMES_SENT_TOTAL = Counter(
+    "broadcaster_history_frames_sent_total",
+    "Number of HISTORY frames successfully sent to WebSocket clients",
+    registry=_REGISTRY,
+)
+
+# Expose metrics for Prometheus scraping.
+@app.get("/metrics")
+async def metrics():
+    return Response(generate_latest(_REGISTRY), media_type=CONTENT_TYPE_LATEST)
+
 # Shared async Redis client used by both the listener and the endpoint handler
 redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
 
@@ -30,11 +64,13 @@ class ConnectionManager:
 
     def add(self, websocket: WebSocket):
         self.active_connections.append(websocket)
+        BROADCASTER_ACTIVE_CONNECTIONS.set(len(self.active_connections))
         logging.info(f"Client joined broadcast pool. Total: {len(self.active_connections)}")
 
     def remove(self, websocket: WebSocket):
         if websocket in self.active_connections:
             self.active_connections.remove(websocket)
+            BROADCASTER_ACTIVE_CONNECTIONS.set(len(self.active_connections))
             logging.info(f"Client left broadcast pool. Total: {len(self.active_connections)}")
 
     async def broadcast(self, message: str):
@@ -46,8 +82,10 @@ class ConnectionManager:
                 await ws.send_text(message)
             except Exception as e:
                 logging.error(f"Broadcast failed for a client: {e}")
+                BROADCASTER_BROADCAST_ERRORS_TOTAL.inc()
                 self.remove(ws)
 
+        BROADCASTER_BROADCAST_TOTAL.inc()
         await asyncio.gather(*(send_to(ws) for ws in list(self.active_connections)))
 
 
@@ -64,6 +102,7 @@ async def redis_listener():
         while True:
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
             if message and message['type'] == 'message':
+                BROADCASTER_REDIS_MESSAGES_TOTAL.inc()
                 await manager.broadcast(message['data'])
             else:
                 await asyncio.sleep(0.005)
@@ -91,6 +130,7 @@ async def websocket_endpoint(websocket: WebSocket):
             trades = [json.loads(t) for t in reversed(raw)]
             await websocket.send_text(json.dumps({"event": "HISTORY", "trades": trades}))
             logging.info(f"Sent {len(trades)} historical trades to new client.")
+            BROADCASTER_HISTORY_FRAMES_SENT_TOTAL.inc()
         else:
             logging.info("No trade history yet — skipping HISTORY frame.")
     except Exception as e:

@@ -1,5 +1,4 @@
 annotated-doc==0.0.4
-python-dotenv
 annotated-types==0.7.0
 anyio==4.12.1
 click==8.3.1
@@ -7,8 +6,11 @@ fastapi==0.135.1
 h11==0.16.0
 idna==3.11
 numpy==2.4.3
+prometheus_client==0.24.1
 pydantic==2.12.5
 pydantic_core==2.41.5
+PyJWT==2.12.1
+python-dotenv==1.2.2
 redis==7.3.0
 starlette==0.52.1
 typing-inspection==0.4.2

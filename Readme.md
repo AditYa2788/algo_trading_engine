@@ -50,7 +50,19 @@ docker compose up --build
 
 Open `http://localhost:5173`.
 
+Observability (Prometheus):
+- API Gateway exposes `GET /metrics` on the `gateway` container (port `8080`)
+- WebSocket Broadcaster exposes `GET /metrics` on the `broadcaster` container (port `8000`)
+- Matching Engine / Generator / Portfolio Service push metrics to `pushgateway:9091` (Docker) / `localhost:9091` (local)
+- Prometheus UI is available inside the Docker network (Grafana is available via `/grafana/`)
+
+For production domain + SSL (Caddy), see [`Deployment.md`](Deployment.md).
+
 ### Manual (separate terminals)
+
+Use local profiles:
+- Backend: `backend/.env.local` (auto-loaded by backend `env_loader.py`)
+- Frontend: `frontend/.env.local` (Vite dev)
 
 ```bash
 # 1 — Redis
@@ -76,6 +88,13 @@ cd frontend && bun dev
 ```
 
 Open `http://localhost:5173`.
+
+Optional local observability:
+- Prometheus: http://localhost:9090
+- Grafana: http://localhost:3000
+
+If you use `./start.sh`, it will start Pushgateway + Prometheus + Grafana for you (via Docker) and
+connect them to the correct in-network hostnames for this repo’s `prometheus.yml`.
 
 > **Rule**: always start the engine before the generator so `BLPOP` is already waiting when
 > the first synthetic order hits the queue.
@@ -116,7 +135,9 @@ frontend/
     hooks/               # useCandleAggregator
     types/               # WebSocket event interfaces
     utils/               # Namespaced console loggers
-  .env                   # VITE_* config (copy from .env.example)
+  .env.local             # VITE_* config for local/dev
+  .env.prod              # VITE_* config for deployment build
+  .env.example           # template
   README.md              # ← Critical frontend technical docs
   package.json
   Dockerfile

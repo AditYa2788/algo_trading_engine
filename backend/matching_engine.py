@@ -4,10 +4,13 @@ import logging
 import time
 import redis
 from collections import deque
-from pathlib import Path
-from dotenv import load_dotenv
 
-load_dotenv(Path(__file__).parent / '.env')
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
+
+from metrics_push import PushGatewayPusher
+from env_loader import load_backend_env
+
+load_backend_env()
 
 REDIS_HOST           = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT           = int(os.getenv('REDIS_PORT', '6379'))
@@ -15,8 +18,68 @@ REDIS_DB             = int(os.getenv('REDIS_DB', '0'))
 REDIS_PUBSUB_CHANNEL = os.getenv('REDIS_PUBSUB_CHANNEL', 'market_updates')
 TRADE_HISTORY_CAP    = int(os.getenv('TRADE_HISTORY_CAP', '2000'))
 ORDER_BOOK_DEPTH     = int(os.getenv('ORDER_BOOK_DEPTH', '10'))
+METRICS_PUSH_INTERVAL_SEC = float(os.getenv('METRICS_PUSH_INTERVAL_SEC', '10'))
+BLPOP_TIMEOUT_SEC = float(os.getenv('BLPOP_TIMEOUT_SEC', '1'))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | ENGINE | %(message)s")
+
+# Matching engine metrics are exported via Pushgateway (no HTTP server in this process).
+_REGISTRY = CollectorRegistry()
+
+ENGINE_INCOMING_ORDERS_TOTAL = Counter(
+    "engine_incoming_orders_total",
+    "Incoming order messages processed by the matching engine",
+    ["action"],
+    registry=_REGISTRY,
+)
+ENGINE_TRADES_EXECUTED_TOTAL = Counter(
+    "engine_trades_executed_total",
+    "Number of individual trades executed by the matching engine",
+    registry=_REGISTRY,
+)
+ENGINE_FILLS_PUBLISHED_TOTAL = Counter(
+    "engine_fills_published_total",
+    "Number of FILLED events published by the matching engine",
+    registry=_REGISTRY,
+)
+ENGINE_CANCELLATIONS_TOTAL = Counter(
+    "engine_cancellations_total",
+    "Number of cancel actions processed by the matching engine",
+    registry=_REGISTRY,
+)
+ENGINE_DEPTH_BROADCAST_TOTAL = Counter(
+    "engine_depth_broadcast_total",
+    "Number of DEPTH broadcasts published to Redis",
+    registry=_REGISTRY,
+)
+ENGINE_MARKET_REMAINDER_RESTING_TOTAL = Counter(
+    "engine_market_remainder_resting_total",
+    "Number of protected MARKET orders that ended up resting on the book",
+    ["side"],
+    registry=_REGISTRY,
+)
+ENGINE_EXECUTE_TRADE_DURATION_SECONDS = Histogram(
+    "engine_execute_trade_duration_seconds",
+    "Time spent executing/publishing a single trade",
+    buckets=(0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 2, 5),
+    registry=_REGISTRY,
+)
+
+ENGINE_ORDER_MAP_SIZE = Gauge(
+    "engine_order_map_size",
+    "Number of active orders tracked in memory by the engine",
+    registry=_REGISTRY,
+)
+ENGINE_BID_LEVELS = Gauge(
+    "engine_bid_levels",
+    "Number of bid price levels included in the latest DEPTH broadcast",
+    registry=_REGISTRY,
+)
+ENGINE_ASK_LEVELS = Gauge(
+    "engine_ask_levels",
+    "Number of ask price levels included in the latest DEPTH broadcast",
+    registry=_REGISTRY,
+)
 
 class OrderBook:
     def __init__(self):
@@ -29,6 +92,7 @@ class OrderBook:
     def process_order(self, message):
         """Routes the incoming message."""
         action = message.get("action", "PLACE")
+        ENGINE_INCOMING_ORDERS_TOTAL.labels(action).inc()
         
         if action == "PLACE":
             self.place_order(message)
@@ -42,6 +106,7 @@ class OrderBook:
         order_type = order.get("type", "LIMIT") # LIMIT or MARKET
         
         self.order_map[order_id] = order
+        ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
         
         if side == "BUY":
             self.match_buy(order, order_type)
@@ -64,6 +129,7 @@ class OrderBook:
             "user_id":  order.get('user_id', ''),
             "side":     order.get('side', ''),
         }))
+        ENGINE_FILLS_PUBLISHED_TOTAL.inc()
         logging.info(f">>> ORDER FILLED: {order_id} (user={order.get('user_id', 'N/A')}) <<<")
 
     def cancel_order(self, order_id):
@@ -71,6 +137,8 @@ class OrderBook:
         if order_id in self.order_map:
             self.order_map[order_id]['status'] = "CANCELED"
             del self.order_map[order_id]
+            ENGINE_CANCELLATIONS_TOTAL.inc()
+            ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
             logging.info(f"Order {order_id} flagged as CANCELED.")
             self.redis.publish(REDIS_PUBSUB_CHANNEL, json.dumps({"event": "CANCELED", "order_id": order_id}))
         else:
@@ -131,6 +199,7 @@ class OrderBook:
                     ask_id = completed_ask.get('order_id')
                     if ask_id and ask_id in self.order_map:
                         del self.order_map[ask_id]
+                        ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
                     self._publish_filled(completed_ask)
 
             # Restore skipped orders at front of queue preserving time priority
@@ -144,6 +213,10 @@ class OrderBook:
         if taker_filled > 0:
             if remaining_qty == 0:
                 self._publish_filled(buy_order)
+                buy_id = buy_order.get('order_id')
+                if buy_id and buy_id in self.order_map:
+                    del self.order_map[buy_id]
+                    ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
 
         # Add to the book if there is remaining qty (applies to both LIMIT and protected MARKET)
         if remaining_qty > 0:
@@ -154,6 +227,7 @@ class OrderBook:
             
             if order_type == "MARKET":
                 logging.info(f"Market Buy hit 5% slippage protection. Converted to LIMIT at ${buy_price:.2f}. Remaining {remaining_qty} resting.")
+                ENGINE_MARKET_REMAINDER_RESTING_TOTAL.labels(side=buy_order.get("side", "BUY")).inc()
 
     def match_sell(self, sell_order, order_type):
         remaining_qty = sell_order['qty']
@@ -210,6 +284,7 @@ class OrderBook:
                     bid_id = completed_bid.get('order_id')
                     if bid_id and bid_id in self.order_map:
                         del self.order_map[bid_id]
+                        ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
                     self._publish_filled(completed_bid)
 
             # Restore skipped orders at front of queue preserving time priority
@@ -223,6 +298,10 @@ class OrderBook:
         if taker_filled > 0:
             if remaining_qty == 0:
                 self._publish_filled(sell_order)
+                sell_id = sell_order.get('order_id')
+                if sell_id and sell_id in self.order_map:
+                    del self.order_map[sell_id]
+                    ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
 
         # Add to the book if there is remaining qty (applies to both LIMIT and protected MARKET)
         if remaining_qty > 0:
@@ -233,8 +312,10 @@ class OrderBook:
             
             if order_type == "MARKET":
                 logging.info(f"Market Sell hit 5% slippage protection. Converted to LIMIT at ${sell_price:.2f}. Remaining {remaining_qty} resting.")
+                ENGINE_MARKET_REMAINDER_RESTING_TOTAL.labels(side=sell_order.get("side", "SELL")).inc()
 
     def execute_trade(self, price, qty, buyer_id=None, seller_id=None):
+        start = time.monotonic()
         ts = time.time()
         trade_event = {
             "event":     "TRADE",
@@ -246,10 +327,12 @@ class OrderBook:
         }
         logging.info(f">>> TRADE EXECUTED: {qty} @ ${price} <<<")
 
+        ENGINE_TRADES_EXECUTED_TOTAL.inc()
         self.redis.publish(REDIS_PUBSUB_CHANNEL, json.dumps(trade_event))
 
         self.redis.lpush('trade_history', json.dumps({"price": price, "volume": qty, "ts": ts}))
         self.redis.ltrim('trade_history', 0, TRADE_HISTORY_CAP - 1)
+        ENGINE_EXECUTE_TRADE_DURATION_SECONDS.observe(time.monotonic() - start)
 
     def broadcast_depth(self):
         """FIX 3: Aggregates the top 10 levels and broadcasts them for the UI."""
@@ -271,13 +354,25 @@ class OrderBook:
             "asks": asks_depth
         }
         self.redis.publish(REDIS_PUBSUB_CHANNEL, json.dumps(depth_event))
+        ENGINE_DEPTH_BROADCAST_TOTAL.inc()
+        ENGINE_BID_LEVELS.set(len(bids_depth))
+        ENGINE_ASK_LEVELS.set(len(asks_depth))
 
     def run(self):
         logging.info("Matching Engine running. Awaiting strictly prioritized orders...")
+        pusher = PushGatewayPusher(
+            job="matching_engine",
+            registry=_REGISTRY,
+            interval_sec=METRICS_PUSH_INTERVAL_SEC,
+        )
+        blpop_timeout = max(1, int(BLPOP_TIMEOUT_SEC))
         try:
             while True:
-                queue_name, message_json = self.redis.blpop('incoming_orders')
-                self.process_order(json.loads(message_json))
+                result = self.redis.blpop("incoming_orders", timeout=blpop_timeout)
+                if result:
+                    _, message_json = result
+                    self.process_order(json.loads(message_json))
+                pusher.maybe_push()
         except KeyboardInterrupt:
             logging.info("Matching Engine stopped manually.")
 

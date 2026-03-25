@@ -25,19 +25,52 @@ broadcaster can forward them to the correct WebSocket client.
 import os
 import json
 import logging
-from pathlib import Path
-from dotenv import load_dotenv
 import redis
 
-load_dotenv(Path(__file__).parent / '.env')
+from prometheus_client import Counter, CollectorRegistry
+
+from metrics_push import PushGatewayPusher
+from env_loader import load_backend_env
+
+load_backend_env()
 
 REDIS_HOST           = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT           = int(os.getenv('REDIS_PORT', '6379'))
 REDIS_DB             = int(os.getenv('REDIS_DB', '0'))
 REDIS_PUBSUB_CHANNEL = os.getenv('REDIS_PUBSUB_CHANNEL', 'market_updates')
 STARTING_CAPITAL     = float(os.getenv('STARTING_CAPITAL', '100000'))
+METRICS_PUSH_INTERVAL_SEC = float(os.getenv('METRICS_PUSH_INTERVAL_SEC', '10'))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | PORTFOLIO | %(message)s")
+
+# Portfolio service metrics are exported via Pushgateway.
+_REGISTRY = CollectorRegistry()
+PORTFOLIO_TRADE_EVENTS_TOTAL = Counter(
+    "portfolio_trade_events_total",
+    "Number of TRADE events processed by the portfolio service",
+    registry=_REGISTRY,
+)
+PORTFOLIO_FILLED_EVENTS_TOTAL = Counter(
+    "portfolio_filled_events_total",
+    "Number of FILLED events processed by the portfolio service",
+    registry=_REGISTRY,
+)
+PORTFOLIO_CANCELED_EVENTS_TOTAL = Counter(
+    "portfolio_canceled_events_total",
+    "Number of CANCELED events processed by the portfolio service",
+    registry=_REGISTRY,
+)
+PORTFOLIO_HOLD_RELEASED_TOTAL = Counter(
+    "portfolio_hold_released_total",
+    "Number of hold releases completed for known users",
+    ["event_type"],
+    registry=_REGISTRY,
+)
+PORTFOLIO_KNOWN_USER_PORTFOLIO_UPDATES_TOTAL = Counter(
+    "portfolio_known_user_portfolio_updates_total",
+    "Number of portfolio updates applied to known demo users",
+    registry=_REGISTRY,
+)
 
 KNOWN_USERS = {
     "a1b2c3d4-demo-0001-0000-000000000001",
@@ -151,6 +184,7 @@ def _handle_trade(r, payload):
         apply_buy(p, price, volume)
         _save_portfolio(r, buyer_id, p)
         _publish_portfolio(r, buyer_id, p)
+        PORTFOLIO_KNOWN_USER_PORTFOLIO_UPDATES_TOTAL.inc()
         logging.info(f"BUY  {volume}@${price:.2f} → {buyer_id[:12]}… cash=${p['cash']:.2f} pos={p['position']}")
 
     if seller_id in KNOWN_USERS:
@@ -158,6 +192,7 @@ def _handle_trade(r, payload):
         apply_sell(p, price, volume)
         _save_portfolio(r, seller_id, p)
         _publish_portfolio(r, seller_id, p)
+        PORTFOLIO_KNOWN_USER_PORTFOLIO_UPDATES_TOTAL.inc()
         logging.info(f"SELL {volume}@${price:.2f} → {seller_id[:12]}… cash=${p['cash']:.2f} pos={p['position']}")
 
 
@@ -201,6 +236,7 @@ def _handle_hold_release(r, payload, event_type):
 
     p = _get_portfolio(r, user_id)
     _publish_portfolio(r, user_id, p)
+    PORTFOLIO_HOLD_RELEASED_TOTAL.labels(event_type).inc()
     logging.info(f"{event_type} hold release ${amount:.2f} for order {order_id[:12]}… → held=${p['held']:.2f}")
 
 
@@ -209,6 +245,11 @@ def run():
     pubsub = r.pubsub()
     pubsub.subscribe(REDIS_PUBSUB_CHANNEL)
     logging.info(f"Subscribed to '{REDIS_PUBSUB_CHANNEL}' — watching TRADE/FILLED/CANCELED events")
+    pusher = PushGatewayPusher(
+        job="portfolio_service",
+        registry=_REGISTRY,
+        interval_sec=METRICS_PUSH_INTERVAL_SEC,
+    )
 
     for message in pubsub.listen():
         if message['type'] != 'message':
@@ -222,11 +263,15 @@ def run():
         event = payload.get('event')
 
         if event == 'TRADE':
+            PORTFOLIO_TRADE_EVENTS_TOTAL.inc()
             _handle_trade(r, payload)
         elif event == 'FILLED':
+            PORTFOLIO_FILLED_EVENTS_TOTAL.inc()
             _handle_hold_release(r, payload, 'FILLED')
         elif event == 'CANCELED':
+            PORTFOLIO_CANCELED_EVENTS_TOTAL.inc()
             _handle_hold_release(r, payload, 'CANCELED')
+        pusher.maybe_push()
 
 
 if __name__ == "__main__":

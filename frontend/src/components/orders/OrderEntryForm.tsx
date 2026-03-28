@@ -4,7 +4,7 @@ import { useMarketStore } from '../../store/marketStore';
 import { usePortfolioStore } from '../../store/portfolioStore';
 import { theme } from '../../theme';
 import { isTradingLive } from '../../services/tradingGuards';
-import { qtyFromPercent } from '../../services/orderSizing';
+import { clampBuyLimitQty, qtyFromPercent } from '../../services/orderSizing';
 
 const PRESETS = [25, 50, 75, 100] as const;
 
@@ -49,13 +49,17 @@ function OrderEntryFormInner() {
   };
 
   const handleSubmit = async () => {
-    const qty = parseFloat(qtyStr);
+    let qty = parseFloat(qtyStr);
     if (!qty || qty <= 0) return;
 
     let ok = false;
     if (orderType === 'LIMIT') {
       const price = parseFloat(priceStr);
       if (!price || price <= 0) return;
+      if (side === 'BUY') {
+        qty = clampBuyLimitQty(cash, held, price, qty);
+        if (!qty || qty <= 0) return;
+      }
       ok = await placeOrder({ side, type: 'LIMIT', price, qty });
     } else {
       ok = await placeOrder({ side, type: 'MARKET', qty });

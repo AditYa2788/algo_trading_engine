@@ -273,11 +273,19 @@ class OrderRequest(BaseModel):
 
 # ── Order endpoints (protected) ──────────────────────────────────────────────
 
+# Compare in 1e-4 USD units. Raw `cash - held < cost` in Lua can mis-fire after HINCRBYFLOAT drift.
 HOLD_SCRIPT = """
-local cash = tonumber(redis.call('HGET', KEYS[1], 'cash') or '0')
-local held = tonumber(redis.call('HGET', KEYS[1], 'held') or '0')
+local function to_units(x)
+    local n = tonumber(x)
+    if n == nil then return 0 end
+    return math.floor(n * 10000 + 0.5)
+end
+local cash_u = to_units(redis.call('HGET', KEYS[1], 'cash'))
+local held_u = to_units(redis.call('HGET', KEYS[1], 'held'))
 local cost = tonumber(ARGV[1])
-if cash - held < cost then
+if cost == nil or cost <= 0 then return 0 end
+local cost_u = to_units(cost)
+if cash_u - held_u < cost_u then
     return 0
 end
 redis.call('HINCRBYFLOAT', KEYS[1], 'held', cost)
@@ -304,7 +312,30 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
             GATEWAY_CASH_HOLD_FAILURE_TOTAL.labels(side=side_label).inc()
             GATEWAY_ORDER_PLACE_TOTAL.labels(side=side_label, type=type_label, result=result_label).inc()
             GATEWAY_ORDER_PLACE_LATENCY_SECONDS.observe(time.monotonic() - start)
-            raise HTTPException(status_code=400, detail="Insufficient available cash for this order")
+            raw_pf = await redis_client.hgetall(pkey)
+            cash_v = float(raw_pf.get("cash") or 0)
+            held_v = float(raw_pf.get("held") or 0)
+            avail_v = cash_v - held_v
+            logging.warning(
+                "HOLD rejected user=%s cash=%s held=%s avail=%s need=%s price=%s qty=%s",
+                user_id,
+                cash_v,
+                held_v,
+                avail_v,
+                hold_amount,
+                order.price,
+                order.qty,
+            )
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message":        "Insufficient available cash for this order",
+                    "cash":           cash_v,
+                    "held":           held_v,
+                    "available":      avail_v,
+                    "required_hold":  hold_amount,
+                },
+            )
         await redis_client.set(f"order_hold:{order_id}", json.dumps({
             "user_id": user_id, "amount": hold_amount,
         }), ex=86400)

@@ -11,6 +11,7 @@ function fmt(n: number, decimals = 2): string {
 }
 
 function PortfolioWidgetInner() {
+  const loaded      = usePortfolioStore((s) => s.loaded);
   const cash        = usePortfolioStore((s) => s.cash);
   const held        = usePortfolioStore((s) => s.held);
   const position    = usePortfolioStore((s) => s.position);
@@ -20,22 +21,23 @@ function PortfolioWidgetInner() {
 
   const markPrice   = lastTrade?.price ?? 0;
   const available   = cash - held;
+  const money = (n: number) => (loaded ? `$${fmt(n)}` : '—');
   const unrealizedPnl = position !== 0
     ? (markPrice - avgCost) * position
     : 0;
   const totalPnl = realizedPnl + unrealizedPnl;
 
   const rows: { label: string; value: string; color: string }[] = [
-    { label: 'Cash',           value: `$${fmt(cash)}`,        color: theme.text.primary },
-    { label: 'Available',      value: `$${fmt(available)}`,   color: held > 0 ? theme.text.secondary : theme.text.primary },
+    { label: 'Cash',           value: money(cash),        color: theme.text.primary },
+    { label: 'Available',      value: money(available),   color: held > 0 ? theme.text.secondary : theme.text.primary },
     ...(held > 0
-      ? [{ label: 'Reserved',  value: `$${fmt(held)}`,        color: '#f59e0b' }]
+      ? [{ label: 'Reserved',  value: money(held),        color: '#f59e0b' }]
       : []),
-    { label: 'Position',       value: `${fmt(position, 4)}`,  color: position > 0 ? theme.trade.bid : position < 0 ? theme.trade.ask : theme.text.secondary },
-    { label: 'Avg Cost',       value: `$${fmt(avgCost)}`,     color: theme.text.secondary },
-    { label: 'Realised P&L',   value: `$${fmt(realizedPnl)}`, color: realizedPnl >= 0 ? theme.trade.bid : theme.trade.ask },
-    { label: 'Unrealised P&L', value: `$${fmt(unrealizedPnl)}`, color: unrealizedPnl >= 0 ? theme.trade.bid : theme.trade.ask },
-    { label: 'Total P&L',      value: `$${fmt(totalPnl)}`,    color: totalPnl >= 0 ? theme.trade.bid : theme.trade.ask },
+    { label: 'Position',       value: loaded ? `${fmt(position, 4)}` : '—',  color: position > 0 ? theme.trade.bid : position < 0 ? theme.trade.ask : theme.text.secondary },
+    { label: 'Avg Cost',       value: money(avgCost),     color: theme.text.secondary },
+    { label: 'Realised P&L',   value: money(realizedPnl), color: realizedPnl >= 0 ? theme.trade.bid : theme.trade.ask },
+    { label: 'Unrealised P&L', value: loaded ? `$${fmt(unrealizedPnl)}` : '—', color: unrealizedPnl >= 0 ? theme.trade.bid : theme.trade.ask },
+    { label: 'Total P&L',      value: loaded ? `$${fmt(totalPnl)}` : '—',    color: totalPnl >= 0 ? theme.trade.bid : theme.trade.ask },
   ];
 
   return (

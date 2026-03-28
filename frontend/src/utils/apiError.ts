@@ -31,6 +31,16 @@ function formatDetail(detail: unknown): string {
       })
       .join('; ');
   }
-  if (typeof detail === 'object') return JSON.stringify(detail);
+  if (typeof detail === 'object' && detail !== null) {
+    const d = detail as Record<string, unknown>;
+    if (typeof d.message === 'string' && 'available' in d && 'required_hold' in d) {
+      const a = Number(d.available);
+      const r = Number(d.required_hold);
+      if (!Number.isNaN(a) && !Number.isNaN(r)) {
+        return `${d.message} (available $${a.toFixed(2)}, required hold $${r.toFixed(4)})`;
+      }
+    }
+    return JSON.stringify(detail);
+  }
   return String(detail);
 }

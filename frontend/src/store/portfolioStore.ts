@@ -21,7 +21,8 @@ export interface PortfolioState {
 }
 
 export const usePortfolioStore = create<PortfolioState>((set) => ({
-  cash:        100_000,
+  /** Do not default to STARTING_CAPITAL — that made the UI show $100k before Redis matched (gateway rejects). */
+  cash:        0,
   position:    0,
   avgCost:     0,
   realizedPnl: 0,
@@ -45,7 +46,8 @@ export const usePortfolioStore = create<PortfolioState>((set) => ({
       });
       orderLog.info(`Portfolio seeded: cash=$${p.cash.toFixed(2)} held=$${(p.held ?? 0).toFixed(2)} pos=${p.position}`);
     } catch (err) {
-      orderLog.warn('Failed to fetch initial portfolio — using defaults', err);
+      orderLog.warn('Failed to fetch initial portfolio — balances unknown until WebSocket', err);
+      set({ loaded: true });
     }
   },
 
@@ -83,7 +85,7 @@ useAuthStore.subscribe((state) => {
   const token = state.accessToken;
   if (!token) {
     usePortfolioStore.setState({
-      cash:        100_000,
+      cash:        0,
       position:    0,
       avgCost:     0,
       realizedPnl: 0,

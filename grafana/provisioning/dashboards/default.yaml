@@ -1,0 +1,13 @@
+# Loads JSON dashboards from the mounted folder on startup and periodically.
+apiVersion: 1
+providers:
+  - name: Synthetic Bull
+    orgId: 1
+    folder: Synthetic Bull
+    folderUid: sb-folder
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/dashboards

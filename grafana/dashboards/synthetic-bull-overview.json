@@ -1,0 +1,783 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 1,
+      "panels": [],
+      "title": "Matching engine (Pushgateway)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 1 },
+      "id": 2,
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(engine_trades_executed_total[1m]))",
+          "legendFormat": "trades/s",
+          "refId": "A"
+        }
+      ],
+      "title": "Trades executed (rate)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 1 },
+      "id": 3,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "max(engine_order_map_size)",
+          "legendFormat": "orders",
+          "refId": "A"
+        }
+      ],
+      "title": "Engine order map size",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 1 },
+      "id": 4,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (action) (rate(engine_incoming_orders_total[1m]))",
+          "legendFormat": "{{action}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Incoming orders by action",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 9 },
+      "id": 5,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(engine_fills_published_total[1m]))",
+          "legendFormat": "FILLED/s",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(engine_cancellations_total[1m]))",
+          "legendFormat": "cancels/s",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(engine_depth_broadcast_total[1m]))",
+          "legendFormat": "DEPTH/s",
+          "refId": "C"
+        }
+      ],
+      "title": "Fills, cancels, depth broadcasts",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "s" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 9 },
+      "id": 6,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "histogram_quantile(0.95, sum(rate(engine_execute_trade_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95 execute_trade",
+          "refId": "A"
+        }
+      ],
+      "title": "Trade execution latency (p95)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 17 },
+      "id": 10,
+      "panels": [],
+      "title": "Market generator (Pushgateway)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 18 },
+      "id": 11,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (side) (rate(generator_orders_generated_total[1m]))",
+          "legendFormat": "gen {{side}}",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (side) (rate(generator_incoming_orders_pushed_total[1m]))",
+          "legendFormat": "pushed {{side}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Generator orders (rate)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 18 },
+      "id": 12,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(generator_incoming_orders_push_failures_total[1m]))",
+          "legendFormat": "push failures/s",
+          "refId": "A"
+        }
+      ],
+      "title": "Generator Redis push failures",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 26 },
+      "id": 20,
+      "panels": [],
+      "title": "API gateway & WebSocket broadcaster",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 27 },
+      "id": 21,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (result) (rate(gateway_order_place_total[1m]))",
+          "legendFormat": "place {{result}}",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (result) (rate(gateway_order_cancel_total[1m]))",
+          "legendFormat": "cancel {{result}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Gateway orders (rate)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 27 },
+      "id": 22,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "max(broadcaster_active_connections)",
+          "legendFormat": "WS clients",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(broadcaster_broadcast_total[1m]))",
+          "legendFormat": "broadcasts/s",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(broadcaster_redis_messages_total[1m]))",
+          "legendFormat": "redis msgs/s",
+          "refId": "C"
+        }
+      ],
+      "title": "Broadcaster",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 35 },
+      "id": 30,
+      "panels": [],
+      "title": "Portfolio service (Pushgateway)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 36 },
+      "id": 31,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(portfolio_trade_events_total[1m]))",
+          "legendFormat": "TRADE events/s",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(portfolio_filled_events_total[1m]))",
+          "legendFormat": "FILLED/s",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(portfolio_canceled_events_total[1m]))",
+          "legendFormat": "CANCELED/s",
+          "refId": "C"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (event_type) (rate(portfolio_hold_released_total[1m]))",
+          "legendFormat": "hold release {{event_type}}",
+          "refId": "D"
+        }
+      ],
+      "title": "Portfolio event rates",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 44 },
+      "id": 40,
+      "panels": [],
+      "title": "Redis",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" } },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 45 },
+      "id": 41,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "redis_connected_clients",
+          "legendFormat": "connected clients",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "redis_memory_used_bytes",
+          "legendFormat": "memory used",
+          "refId": "B"
+        }
+      ],
+      "title": "Redis exporter",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" } },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 45 },
+      "id": 42,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(prometheus_tsdb_head_samples_appended_total[1m]))",
+          "legendFormat": "Prometheus samples/s",
+          "refId": "A"
+        }
+      ],
+      "title": "Prometheus ingestion (self)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 53 },
+      "id": 50,
+      "panels": [],
+      "title": "Scrape health (Prometheus targets)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "max": 1, "min": 0, "unit": "none" },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 54 },
+      "id": 51,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "up",
+          "legendFormat": "{{job}} / {{instance}}",
+          "refId": "A"
+        }
+      ],
+      "title": "up (1 = target reachable)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 61 },
+      "id": 52,
+      "panels": [],
+      "title": "API gateway (all custom metrics)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 62 },
+      "id": 53,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(gateway_auth_login_total[1m]))",
+          "legendFormat": "login/s",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(gateway_auth_refresh_total[1m]))",
+          "legendFormat": "refresh/s",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(gateway_healthcheck_total[1m]))",
+          "legendFormat": "healthz/s",
+          "refId": "C"
+        }
+      ],
+      "title": "Gateway auth & healthcheck (rate)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 16, "x": 8, "y": 62 },
+      "id": 54,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (side, type, result) (rate(gateway_order_place_total[1m]))",
+          "legendFormat": "{{side}}/{{type}}/{{result}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Gateway order place (rate by side, type, result)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "s" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 70 },
+      "id": 55,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "histogram_quantile(0.95, sum(rate(gateway_order_place_latency_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95 place order",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "histogram_quantile(0.95, sum(rate(gateway_order_cancel_latency_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95 cancel order",
+          "refId": "B"
+        }
+      ],
+      "title": "Gateway HTTP latency (p95)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 70 },
+      "id": 56,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(gateway_queue_push_failures_total[1m]))",
+          "legendFormat": "queue push failures/s",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (side) (rate(gateway_cash_hold_success_total[1m]))",
+          "legendFormat": "hold ok {{side}}",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (side) (rate(gateway_cash_hold_failure_total[1m]))",
+          "legendFormat": "hold fail {{side}}",
+          "refId": "C"
+        }
+      ],
+      "title": "Gateway queue failures & cash holds (rate)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 78 },
+      "id": 60,
+      "panels": [],
+      "title": "Broadcaster, engine extras, portfolio",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 79 },
+      "id": 61,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(broadcaster_broadcast_errors_total[1m]))",
+          "legendFormat": "broadcast errors/s",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(broadcaster_history_frames_sent_total[1m]))",
+          "legendFormat": "HISTORY frames/s",
+          "refId": "B"
+        }
+      ],
+      "title": "Broadcaster errors & history frames",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" } },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 79 },
+      "id": 62,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (side) (rate(engine_market_remainder_resting_total[1m]))",
+          "legendFormat": "market remainder {{side}}",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "max(engine_bid_levels)",
+          "legendFormat": "DEPTH bid levels",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "max(engine_ask_levels)",
+          "legendFormat": "DEPTH ask levels",
+          "refId": "C"
+        }
+      ],
+      "title": "Engine market remainder & depth snapshot levels",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 87 },
+      "id": 63,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(portfolio_known_user_portfolio_updates_total[1m]))",
+          "legendFormat": "known-user portfolio updates/s",
+          "refId": "A"
+        }
+      ],
+      "title": "Portfolio known-user updates (rate)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 87 },
+      "id": 64,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "histogram_quantile(0.50, sum(rate(engine_execute_trade_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p50 execute_trade",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "histogram_quantile(0.99, sum(rate(engine_execute_trade_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p99 execute_trade",
+          "refId": "B"
+        }
+      ],
+      "title": "Engine execute_trade latency (p50 / p99)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 94 },
+      "id": 70,
+      "panels": [],
+      "title": "Redis (extended exporter metrics)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 95 },
+      "id": 71,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(redis_commands_processed_total[1m]))",
+          "legendFormat": "commands/s",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(redis_keyspace_hits_total[1m]))",
+          "legendFormat": "keyspace hits/s",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(redis_keyspace_misses_total[1m]))",
+          "legendFormat": "keyspace misses/s",
+          "refId": "C"
+        }
+      ],
+      "title": "Redis commands & keyspace",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" } },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 95 },
+      "id": 72,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(redis_net_input_bytes_total[1m]))",
+          "legendFormat": "net in B/s",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(redis_net_output_bytes_total[1m]))",
+          "legendFormat": "net out B/s",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(redis_expired_keys_total[1m]))",
+          "legendFormat": "expired keys/s",
+          "refId": "C"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum(rate(redis_evicted_keys_total[1m]))",
+          "legendFormat": "evicted keys/s",
+          "refId": "D"
+        }
+      ],
+      "title": "Redis network & key expiry",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" } },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 103 },
+      "id": 73,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "redis_db_keys",
+          "legendFormat": "db {{db}} keys",
+          "refId": "A"
+        }
+      ],
+      "title": "Redis keys per logical DB",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 110 },
+      "id": 80,
+      "panels": [],
+      "title": "Pushgateway & Go runtime (per job)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" } },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 111 },
+      "id": 81,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "sum by (handler, method) (rate(http_requests_total{job=\"pushgateway\"}[1m]))",
+          "legendFormat": "{{method}} {{handler}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Pushgateway HTTP traffic (self-metrics)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never" }, "unit": "bytes" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 111 },
+      "id": 82,
+      "options": { "legend": { "displayMode": "table", "placement": "right", "showLegend": true } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "process_resident_memory_bytes{job=~\"api_gateway|broadcaster|pushgateway\"}",
+          "legendFormat": "RSS {{job}}",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "nextbull-prometheus" },
+          "expr": "go_memstats_alloc_bytes{job=\"pushgateway\"}",
+          "legendFormat": "Go heap (pushgateway only)",
+          "refId": "B"
+        }
+      ],
+      "title": "Process RSS (+ Pushgateway Go heap)",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["synthetic-bull", "prometheus"],
+  "templating": { "list": [] },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Synthetic Bull — Overview",
+  "uid": "synthetic-bull-overview",
+  "version": 2,
+  "weekStart": ""
+}

@@ -14,8 +14,9 @@
         reverse_proxy broadcaster:8000
     }
 
-    # 4. Route Grafana
-    handle /grafana/* {
+    # 4. Route Grafana (/grafana and /grafana/... only; /grafanafoo would not match)
+    @grafana path_regexp ^/grafana($|/)
+    handle @grafana {
         reverse_proxy grafana:3000
     }
 

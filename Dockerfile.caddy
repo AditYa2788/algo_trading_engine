@@ -9,6 +9,8 @@ RUN bun install --frozen-lockfile
 
 # Copy frontend source, select env file by build arg, then build
 COPY frontend/ .
+# Strip any dev-only env files that Vite would merge on top of .env (see .dockerignore).
+RUN rm -f .env.local .env.example
 RUN cp ".env.${FRONTEND_ENV}" .env
 RUN bun run build
 

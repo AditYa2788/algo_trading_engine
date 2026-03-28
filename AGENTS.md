@@ -8,7 +8,7 @@ without reading every file from scratch.
 ## What This Project Is
 
 A fully self-contained real-time simulated stock/crypto exchange. No external data. The market
-is generated internally via Geometric Brownian Motion. Five Python microservices communicate
+is generated internally via a stochastic price process (mean reversion + volatility). Five Python microservices communicate
 through Redis. A React frontend renders the live terminal.
 
 ---
@@ -16,16 +16,18 @@ through Redis. A React frontend renders the live terminal.
 ## Architecture in One Paragraph
 
 The **Synthetic Market Generator** pushes ~80 JSON order objects/second into a Redis List
-(`incoming_orders`). The **API Gateway** (FastAPI, port 8080) authenticates users via JWT, validates
-orders, reserves cash for BUY LIMIT orders, and pushes them to the same list. The **Matching
-Engine** (single-threaded Python worker) `BLPOP`s from that list and matches orders against an
-in-memory Limit Order Book using Price-Time priority. On every match or cancel, it `PUBLISH`es to
-a Redis Pub/Sub channel (`market_updates`). The **Portfolio Service** subscribes to the same
-channel and maintains per-user cash, position, and P&L in Redis — it also releases cash holds
-on FILLED/CANCELED events. The **WebSocket Broadcaster** (FastAPI, port 8000) subscribes to
-that channel and fans out events to all connected browser clients. The **React Terminal**
-(Vite, port 5173) connects via WebSocket and renders live charts, depth, portfolio, and order
-status using Zustand stores.
+(`incoming_orders`). The **API Gateway** (FastAPI, port 8080 inside Docker; browsers hit `/api` and
+`/auth` on **Caddy :80** in compose) authenticates users via JWT, validates orders, reserves cash for
+BUY LIMIT orders, and pushes them to the same list. The **Matching Engine** (single-threaded Python
+worker) `BLPOP`s from that list and matches orders against an in-memory Limit Order Book using
+Price-Time priority. **MARKET** orders use a slippage cap (~5% through the book); remainder can rest;
+if the book is empty on arrival, the order is removed from `order_map` and **CANCELED** is published.
+On every match or cancel, the engine `PUBLISH`es to Redis Pub/Sub (`market_updates`). The **Portfolio
+Service** subscribes and maintains per-user cash, position, and P&L in Redis — it also releases cash
+holds on FILLED/CANCELED events. The **WebSocket Broadcaster** (FastAPI, port 8000 internally; clients
+use **`/ws/market`** on the same host as the SPA) fans out events. The **React Terminal** (Vite
+`:5173` in dev; static files via Caddy in Docker) uses Zustand stores. **Grafana** is served under
+**`/grafana/`** with provisioning in `grafana/` (Prometheus datasource UID **`nextbull-prometheus`**).
 
 ---
 
@@ -33,9 +35,10 @@ status using Zustand stores.
 
 ```
 backend/matching_engine.py   — OrderBook class: place_order, match_buy, match_sell,
-                                cancel_order, execute_trade, _publish_filled, broadcast_depth
-backend/market_generator.py  — SyntheticMarketGenerator: calculate_next_price (GBM),
-                                generate_orders (crossing spread), run loop
+                                cancel_order, execute_trade, _publish_filled, broadcast_depth;
+                                MARKET slippage cap + remainder resting; empty-book MARKET → CANCELED
+backend/market_generator.py  — SyntheticMarketGenerator: mean-reverting price step,
+                                generate_orders (~70% maker / 30% taker), Pushgateway metrics, run loop
 backend/api_gateway.py       — FastAPI: JWT auth (login/refresh/me), order placement with
                                 cash hold (HOLD_SCRIPT Lua), cancel, GET /api/orders,
                                 persists orders to order:{id} + user_orders:{uid} in Redis
@@ -72,7 +75,13 @@ frontend/src/hooks/
 
 frontend/src/utils/
   chartAggregation.ts        — aggregateToCandles: pure function for OHLCV + volume bars
+  envEndpoints.ts            — getApiBaseUrl / getWebSocketMarketUrl (prod same-origin vs dev localhost)
   logger.ts                  — wsLog, orderLog, candleLog, chartLog, testLog, authLog
+
+grafana/
+  provisioning/datasources/  — Prometheus (Synthetic Bull), uid nextbull-prometheus
+  provisioning/dashboards/   — file provider → /etc/grafana/dashboards
+  dashboards/                — synthetic-bull-overview.json (provisioned folder: Synthetic Bull)
 
 frontend/src/types/market.ts — TradeEvent, DepthEvent, CancelEvent, FilledEvent,
                                 PortfolioEvent (includes held), HistoryEvent, MarketEvent union
@@ -155,8 +164,11 @@ All events share `{ "event": "<TYPE>", ...fields }`:
 - **Self-trade prevention**: before matching, taker skips maker orders with same `user_id`.
   Skipped orders are temporarily popleft'd into `stp_skipped` and restored with `appendleft`
   after the price level is processed.
-- **FILLED events**: published after maker qty hits 0, and after taker loop if fully consumed
-  or if MARKET order's remainder is dropped.
+- **FILLED events**: published after maker qty hits 0, and after taker loop when the taker is fully
+  filled. Partial **MARKET** fills leave the remainder resting as a limit-style order (slippage cap);
+  **FILLED** fires only when quantity goes to zero.
+- **MARKET empty book**: if there is no opposite side to derive a protection price, the order is
+  removed from `order_map` and **CANCELED** is published (no ghost entries).
 - **Python version note**: type annotations in engine methods MUST NOT use `X | Y` union syntax
   (Python 3.10+ only). Use no annotation or `Optional[X]` from `typing`.
 
@@ -211,6 +223,8 @@ All events share `{ "event": "<TYPE>", ...fields }`:
 | Hold not released | Portfolio service not watching FILLED/CANCELED, or `order_hold:` key expired/missing |
 | "Insufficient cash" error on valid order | Held amount not released after cancel — check `order_hold:*` keys |
 | Orders disappear on refresh | `fetchOrders()` not called after session restore, or `order:{id}` TTL expired |
+| Grafana 502 / restart loop | Datasource provisioning UID conflict with old volume — change UID in yaml + dashboard JSON or `docker volume rm …grafana_data` |
+| Prod UI calls `localhost:8080` | Vite merged `frontend/.env.local` into Docker build — use `.dockerignore` + `rm .env.local` in `Dockerfile.caddy`; empty `VITE_*` in `.env.prod` + `envEndpoints.ts` |
 
 ---
 
@@ -228,11 +242,14 @@ Backend (profile files `backend/.env.local` for dev, `backend/.env.prod` for dep
 `REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`, `REDIS_PUBSUB_CHANNEL`, `DEFAULT_SYMBOL`,
 `GATEWAY_PORT` (8080), `BROADCASTER_PORT` (8000), `WS_HISTORY_LIMIT` (1000),
 `TRADE_HISTORY_CAP` (2000), `ORDER_BOOK_DEPTH` (10),
-`MARKET_INITIAL_PRICE` (150), `MARKET_MU` (0.00005), `MARKET_SIGMA` (0.0015), `MARKET_TICK_S` (0.1),
-`JWT_SECRET`, `STARTING_CAPITAL` (100000)
+`MARKET_INITIAL_PRICE` (150), `MARKET_MU` (0.00005, used as mean-reversion strength in generator),
+`MARKET_SIGMA` (0.0015), `MARKET_TICK_S` (0.1), `PUSHGATEWAY_URL`, `METRICS_PUSH_INTERVAL_SEC`,
+`BLPOP_TIMEOUT_SEC`, `JWT_SECRET`, `STARTING_CAPITAL` (100000)
 
-Frontend (profile files `frontend/.env.local` for dev, `frontend/.env.prod` for deployment build):
-`VITE_WS_URL`, `VITE_API_URL`, `VITE_SYMBOL`, `VITE_TEST_MODE`, `VITE_LOG_DEBUG`
+Frontend (profile files `frontend/.env.local` for dev, `frontend/.env.prod` for Caddy image build):
+`VITE_WS_URL`, `VITE_API_URL`, `VITE_SYMBOL`, `VITE_TEST_MODE`, `VITE_LOG_DEBUG`. For **production**
+behind Caddy, leave **`VITE_API_URL`** and **`VITE_WS_URL` empty** so `envEndpoints.ts` uses same-origin
+`/auth` + `/api` and `ws(s)://<page-host>/ws/market`. Do not set `VITE_API_URL=/` (breaks URLs as `//auth/...`).
 
 ---
 

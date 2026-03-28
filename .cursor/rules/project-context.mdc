@@ -17,8 +17,9 @@ Generator + Gateway → Redis List (incoming_orders) → Matching Engine
                                                      ┌──────┴──────┐
                                               Portfolio Service   WS Broadcaster (:8000)
                                                                         │
-                                                               React Terminal (:5173)
+                                         Caddy :80 → SPA + /api /auth /ws + /grafana
 ```
+(Local dev: Vite `:5173` with direct `8080`/`8000`; Docker: browser uses only `:80` through Caddy.)
 
 ## Critical Constraints
 
@@ -57,6 +58,8 @@ Generator + Gateway → Redis List (incoming_orders) → Matching Engine
 `HISTORY` | `TRADE` | `DEPTH` | `FILLED` | `CANCELED` | `PORTFOLIO` — all carry `{ "event": "<TYPE>", ...fields }`
 
 ## Key Files
+- `frontend/src/utils/envEndpoints.ts` — production same-origin API/WS vs dev localhost
+- `grafana/` — provisioned Prometheus datasource + Synthetic Bull dashboard
 - `backend/matching_engine.py` — LOB, STP, `_publish_filled`, `execute_trade`
 - `backend/api_gateway.py` — JWT auth, cash hold (HOLD_SCRIPT Lua), order endpoints
 - `backend/portfolio_service.py` — TRADE/FILLED/CANCELED processing, hold release

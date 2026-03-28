@@ -12,7 +12,7 @@ Built for the **NextBull × IIT Kharagpur Open Soft 2026** competition.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  Synthetic Market Generator  (GBM price model, ~80 orders/s)│
+│  Synthetic Market Generator  (mean-reverting price, ~80 orders/s)│
 │  API Gateway                 (FastAPI, order ingestion)      │
 │         │                         │                         │
 │         └─────────┐ incoming_orders (Redis List) ┐──────────┘
@@ -30,7 +30,7 @@ Built for the **NextBull × IIT Kharagpur Open Soft 2026** competition.
 
 - **Matching Engine** — in-memory Limit Order Book, strict Price-Time priority, LIMIT / MARKET /
   CANCEL order types, self-trade prevention, lazy O(1) cancellation
-- **Synthetic Market Generator** — Geometric Brownian Motion price model, ~80 order pairs/sec
+- **Synthetic Market Generator** — Mean-reverting price path around a baseline, maker/taker mix (~70/30), ~80 order pairs/sec
 - **API Gateway** — FastAPI + Pydantic V2 validation, human/bot order ingestion
 - **JWT auth on the API Gateway** — access/refresh tokens, protected order routes
 - **Portfolio Service** — subscribes to trades, updates per-user portfolio in Redis, publishes PORTFOLIO snapshots
@@ -48,13 +48,24 @@ Built for the **NextBull × IIT Kharagpur Open Soft 2026** competition.
 docker compose up --build
 ```
 
-Open `http://localhost:5173`.
+Open the trading UI at **`http://localhost/`** (port **80**). Caddy serves the built React app and
+reverse-proxies **`/api/*`**, **`/auth/*`**, **`/ws/*`**, and **`/grafana/*`** to the backend
+containers (no browser access to internal `8080` / `8000` / `3000` unless you add host port mappings).
 
-Observability (Prometheus):
-- API Gateway exposes `GET /metrics` on the `gateway` container (port `8080`)
-- WebSocket Broadcaster exposes `GET /metrics` on the `broadcaster` container (port `8000`)
-- Matching Engine / Generator / Portfolio Service push metrics to `pushgateway:9091` (Docker) / `localhost:9091` (local)
-- Prometheus UI is available inside the Docker network (Grafana is available via `/grafana/`)
+Optional explicit profiles (same as [`Deployment.md`](Deployment.md)):
+
+```bash
+BACKEND_ENV_FILE=./backend/.env.prod FRONTEND_ENV=prod docker compose up -d --build
+```
+
+The Caddy image build uses **`frontend/.env.prod`** (via `FRONTEND_ENV`) and ignores
+**`frontend/.env.local`** in context (see repo **`.dockerignore`**) so Vite does not bake dev URLs
+into the production bundle.
+
+Observability:
+- **Prometheus** scrapes `redis_exporter`, `api_gateway`, `broadcaster`, and `pushgateway` (see `prometheus.yml`).
+- **Pushgateway** receives metrics from Matching Engine, Market Generator, and Portfolio Service (`PUSHGATEWAY_URL` in `backend/.env.prod`).
+- **Grafana** is provisioned from **`grafana/provisioning/`** and **`grafana/dashboards/`** (datasource UID `nextbull-prometheus`, folder **Synthetic Bull**). Use **`http://localhost/grafana/`** (or your public domain + `/grafana/` with TLS).
 
 For production domain + SSL (Caddy), see [`Deployment.md`](Deployment.md).
 
@@ -142,8 +153,12 @@ frontend/
   package.json
   Dockerfile
 
-docker-compose.yml       # One-command full-stack launch
+docker-compose.yml       # One-command full-stack launch (Caddy :80 + Redis + backends + observability)
+Caddyfile                # Edge routes: /api, /auth, /ws, /grafana, SPA
+.dockerignore            # Excludes frontend .env*.local from Caddy image build context
+grafana/                 # Provisioning + dashboard JSON (auto-load on Grafana start)
 AGENTS.md                # AI agent context for this codebase
+Deployment.md            # Domain, TLS, env profiles, Grafana root URL notes
 ```
 
 ---
@@ -152,8 +167,9 @@ AGENTS.md                # AI agent context for this codebase
 
 | Document | Covers |
 |---|---|
-| [`backend/README.md`](backend/README.md) | Redis key design, matching engine internals, data flow traces, service startup order, edge cases |
-| [`frontend/README.md`](frontend/README.md) | Zustand store architecture, WebSocket pipeline, candle aggregation, order race condition handling, logger reference |
+| [`backend/README.md`](backend/README.md) | Redis key design, matching engine internals, data flow traces, service startup order, edge cases, metrics |
+| [`frontend/README.md`](frontend/README.md) | Zustand store architecture, WebSocket pipeline, candle aggregation, order race condition handling, env / production URLs, logger reference |
+| [`Deployment.md`](Deployment.md) | Compose env profiles, Caddy TLS, Grafana `GF_SERVER_ROOT_URL`, production WebSocket |
 
 ---
 

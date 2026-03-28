@@ -52,7 +52,7 @@ Recommended pattern:
 2. Replace `:80 { ... }` with `example.com { ... }`
 3. Optionally add a `www` redirect to the apex domain
 
-Example structure (keep your existing `handle /api`, `handle /auth`, `handle /ws`, `handle /grafana`, and SPA catch-all inside the `example.com { ... }` block):
+Example structure (keep your existing `handle /api`, `handle /auth`, `handle /ws`, the **`@grafana path_regexp ^/grafana($|/)`** block for Grafana, and SPA catch-all inside the `example.com { ... }` block):
 
 ```caddyfile
 {
@@ -108,38 +108,38 @@ docker compose up -d --build
 
 ---
 
-## 4. Frontend WebSocket URL for production
+## 4. Frontend API and WebSocket (production)
 
-Your React frontend makes WebSocket connections to the broadcaster (`/ws/market`) using `VITE_WS_URL`.
+The production bundle uses **`frontend/.env.prod`**. For Docker + Caddy, keep:
 
-Important: the current `Dockerfile.caddy` bakes this value at build time as:
+- **`VITE_API_URL=`** (empty)
+- **`VITE_WS_URL=`** (empty)
 
-- `VITE_WS_URL=ws://localhost/ws/market`
+The app then uses **`src/utils/envEndpoints.ts`**: REST calls go to same-origin paths **`/auth/*`** and
+**`/api/*`**, and the WebSocket URL is **`ws://` or `wss://` + `window.location.host` + `/ws/market`**.
+That works for `localhost`, a LAN IP, or a public domain with TLS without rebuilding for each host.
 
-For a domain deployment, you must rebuild with a production-compatible WebSocket URL:
+**Do not** set `VITE_API_URL=/` — concatenation would produce `//auth/...` (wrong host `auth` in the
+browser). **Do not** rely on `frontend/.env.local` inside the Caddy image: the repo **`.dockerignore`**
+excludes `frontend/.env*.local`, and **`Dockerfile.caddy`** removes any stray `.env.local` before
+`vite build` so dev overrides cannot override prod.
 
-- Use `wss://example.com/ws/market` (note the `wss`)
-
-Practical options:
-
-1. **Preferred**: change the Docker build to accept `VITE_WS_URL` as a build arg, then set it to `wss://<your-domain>/ws/market`.
-2. **Alternative**: modify frontend code to compute WS URL from `window.location` (so it automatically uses the correct scheme/host).
-
-Until this is fixed, the UI will attempt to connect WebSocket on `localhost`, which will fail for remote users.
+If you ever need a fixed non–same-origin API or WS URL, set explicit `VITE_API_URL` / `VITE_WS_URL`
+in `frontend/.env.prod` and rebuild the Caddy image.
 
 ---
 
-## 5. Grafana base URL (optional but recommended)
+## 5. Grafana (subpath + provisioning)
 
-`docker-compose.yml` currently sets:
-
-- `GF_SERVER_ROOT_URL=http://localhost/grafana`
-
-For HTTPS + a real domain, update it to:
-
-- `GF_SERVER_ROOT_URL=https://example.com/grafana`
-
-This prevents redirect/link issues in Grafana UI.
+- UI path: **`https://your.domain/grafana/`** (or `http://localhost/grafana/` in dev compose).
+- **`GF_SERVER_ROOT_URL`** must match what users type in the browser, including scheme and optional
+  trailing slash, e.g. `https://example.com/grafana/` — update **`docker-compose.yml`** for production.
+- **`GF_SERVER_SERVE_FROM_SUB_PATH=true`** is already set.
+- **`GF_SERVER_HTTP_ADDR=0.0.0.0`** avoids IPv6-only listen issues behind Docker (Caddy 502).
+- Dashboards and the Prometheus datasource are **file-provisioned** from **`grafana/provisioning/`**
+  and **`grafana/dashboards/`**. The datasource UID is **`nextbull-prometheus`** (do not duplicate
+  that UID in the Grafana DB or provisioning will fail — wipe the `grafana_data` volume or delete the
+  conflicting datasource if you see a crash loop).
 
 ---
 
@@ -150,7 +150,8 @@ This prevents redirect/link issues in Grafana UI.
    - API works: `/api/orders` responds correctly (in browser devtools)
    - WebSocket connects: look for a `wss://example.com/ws/market` connection
    - Trading terminal loads the chart and depth
-3. If Caddy fails to issue certs, check:
+3. Grafana: open `/grafana/`, confirm folder **Synthetic Bull** and datasource **Prometheus (Synthetic Bull)**.
+4. If Caddy fails to issue certs, check:
    - ports `80` and `443` are reachable
    - DNS points to the server
    - Caddy has a correct `email` configured

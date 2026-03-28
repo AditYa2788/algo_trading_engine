@@ -66,6 +66,7 @@ frontend/src/
 ├── types/
 │   └── market.ts            # All WebSocket event interfaces
 ├── utils/
+│   ├── envEndpoints.ts      # API base + WS URL for dev vs Caddy production build
 │   └── logger.ts            # Namespaced coloured console loggers
 ├── theme.ts                 # Centralised colour/font tokens
 ├── App.tsx                  # Auth gate, root layout + WebSocket init
@@ -489,32 +490,46 @@ All loggers are in `src/utils/logger.ts`. Debug logs are hidden unless `VITE_LOG
 ## 8. Environment Variables
 
 Defined in profile files:
-- local/dev: `frontend/.env.local`
-- deployment build: `frontend/.env.prod`
+- local/dev: `frontend/.env.local` (Vite dev only — **not** copied into the Caddy Docker image)
+- deployment build: `frontend/.env.prod` (selected by `FRONTEND_ENV` in `Dockerfile.caddy`)
 - baseline template: `frontend/.env.example`
 
-| Variable | Default | Purpose |
+Runtime resolution is implemented in **`src/utils/envEndpoints.ts`** and used by **`authStore`**,
+**`orderStore`**, **`portfolioStore`**, and **`marketStore`**.
+
+| Variable | Typical local (`.env.local`) | Purpose |
 |---|---|---|
-| `VITE_WS_URL` | `ws://localhost:8000/ws/market` | WebSocket broadcaster endpoint |
-| `VITE_API_URL` | `http://localhost:8080` | API gateway base URL |
+| `VITE_WS_URL` | `ws://localhost:8000/ws/market` | Explicit WebSocket URL when set |
+| `VITE_API_URL` | `http://localhost:8080` | REST base URL when set |
 | `VITE_SYMBOL` | `SYNTH` | Trading symbol sent in order payloads |
 | `VITE_TEST_MODE` | `false` | `true` disables WebSocket; uses fake ticker |
 | `VITE_LOG_DEBUG` | `false` | `true` enables debug-level logs in console |
 
-### Production Note (Domain + SSL)
+### Production (Docker + Caddy on port 80)
 
-If you deploy behind Caddy with HTTPS, WebSocket must use `wss://` and your public domain:
+In **`frontend/.env.prod`**, leave **`VITE_API_URL`** and **`VITE_WS_URL` empty**:
 
-- Example: `wss://example.com/ws/market`
+- **`getApiBaseUrl()`** — In production builds, empty or `/` becomes **no host**: requests use
+  same-origin paths **`/auth/...`** and **`/api/...`** through Caddy. In **dev** (`import.meta.env.DEV`),
+  empty falls back to `http://localhost:8080`.
+- **`getWebSocketMarketUrl()`** — In production, empty means **`ws://` or `wss://`** (from the page
+  scheme) **`//` + `window.location.host` + `/ws/market`**, so LAN IPs, domains, and HTTPS work without
+  rebuilding.
 
-Because the Docker build bakes these values into the static frontend bundle, you must rebuild the
-frontend image after changing `VITE_WS_URL`.
+**Never** set `VITE_API_URL=/` intending “root” — the stores concatenate `base + '/auth/login'`, which
+becomes **`//auth/login`** and the browser treats `auth` as a hostname.
 
-For full domain + SSL setup, see [`../Deployment.md`](../Deployment.md).
+The repo **`.dockerignore`** excludes `frontend/.env*.local` from the image build context, and
+**`Dockerfile.caddy`** runs `rm -f .env.local ...` before `vite build` so Vite cannot merge a dev file
+over `.env.prod`.
+
+For domain + TLS and Grafana subpath notes, see [`../Deployment.md`](../Deployment.md).
 
 ---
 
 ## 9. Running the Frontend
+
+**Local development**
 
 ```bash
 cd frontend
@@ -522,11 +537,17 @@ bun install          # install dependencies (first time only)
 bun dev              # dev server at http://localhost:5173
 ```
 
-Or with Docker Compose from the project root:
+Use **`frontend/.env.local`** with `VITE_API_URL` / `VITE_WS_URL` pointing at localhost gateway and
+broadcaster ports (see `.env.example`).
+
+**Full stack (Docker)**
+
+From the project root, the UI is shipped **inside the Caddy image** (there is no separate
+`frontend` service in `docker-compose.yml`):
 
 ```bash
-docker compose up --build frontend
+docker compose up --build
 ```
 
-All backend services must be running before opening the browser. See the [root README](../Readme.md)
-for the full startup sequence.
+Open **`http://localhost/`** (not `:5173`). See the [root README](../Readme.md) for observability
+and [`../Deployment.md`](../Deployment.md) for `BACKEND_ENV_FILE` / `FRONTEND_ENV` overrides.

@@ -196,9 +196,17 @@ process_order(message)
 For a BUY order arriving as taker:
 1. `sorted(self.asks.keys())` — prices iterated lowest-first (best ask first).
 2. At each price level, `ask_queue[0]` is the oldest resting order (FIFO).
-3. Execution stops when `ask_price > buy_price` (for LIMIT) or `remaining_qty == 0`.
+3. Execution stops when `ask_price > buy_price` or `remaining_qty == 0`. **LIMIT** orders use the
+   submitted limit as `buy_price`. **MARKET** orders set `buy_price` to ~**5% above the best ask**
+   (slippage cap); asks above that price are not consumed. Any unfilled quantity **rests on the bid
+   side** at that cap price (limit-style remainder).
 
-For a SELL order arriving as taker, the mirror applies: `sorted(self.bids.keys(), reverse=True)`.
+For a SELL order arriving as taker, the mirror applies: `sorted(self.bids.keys(), reverse=True)`,
+with **MARKET** sells using ~**5% below the best bid** and resting remainder on the ask side if needed.
+
+**Empty opposite book (MARKET only):** if there are no asks (buy) or no bids (sell), the engine cannot
+derive a protection price. The order is **removed from `order_map`** and a **`CANCELED`** event is
+published so clients and metrics do not retain a ghost order.
 
 #### Lazy Deletion for Cancellations
 
@@ -246,39 +254,32 @@ attribute fills to accounts without trusting client-supplied identity.
 **Role**: Continuously injects synthetic limit orders so the book is never empty and trades fire
 at realistic frequency (50-100+ messages/sec at default tick = 0.1 s with 2-6 order pairs/tick).
 
-#### Geometric Brownian Motion Model
+#### Mean-reverting price path
 
-Each tick advances the baseline price using the discrete GBM formula:
+Each tick updates the reference price with volatility around a **baseline** `S_bar` (initialized to
+`MARKET_INITIAL_PRICE`). The drift term is **mean-reverting**: `μ_t = θ · (S_bar - S_t)` with
+`θ` taken from the constructor’s `mu` argument, which in Docker/prod is **`MARKET_MU`** from env.
+The discrete step still uses the log-normal form with that dynamic drift and `MARKET_SIGMA`:
 
 ```
-S_t = S_{t-1} · exp( (μ - σ²/2)·Δt  +  σ·√Δt·Z )
+S_t = S_{t-1} · exp( (μ_t - σ²/2)·Δt  +  σ·√Δt·Z ),  Z ~ N(0,1),  Δt = 1
 ```
-
-where `Z ~ N(0,1)`, `Δt = 1` (dimensionless step), and the parameters are:
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `MARKET_INITIAL_PRICE` | 150.0 | Starting price S₀ |
-| `MARKET_MU` | 0.00005 | Drift per tick (slight upward bias) |
+| `MARKET_INITIAL_PRICE` | 150.0 | Starting price S₀ and baseline S_bar |
+| `MARKET_MU` | 0.00005 | Mean-reversion strength θ (not constant GBM drift) |
 | `MARKET_SIGMA` | 0.0015 | Volatility per tick |
 | `MARKET_TICK_S` | 0.1 | Wall-clock sleep between ticks (seconds) |
 
-#### Order Generation Logic (Crossing Spread Design)
+#### Order generation (maker / taker mix)
 
-After each GBM step, `generate_orders(base_price, num_orders)` creates `num_orders` BUY/SELL pairs:
+After each price step, `generate_orders(base_price, num_orders)` creates `num_orders` BUY/SELL pairs.
+With probability **~70%** the pair is **maker**-style (bid below baseline, ask above) to deepen the
+book; with **~30%** it is **taker**-style (bid above, ask below) to cross the spread and print trades.
+Synthetic orders are still plain JSON on `incoming_orders` — indistinguishable from gateway orders.
 
-```python
-bid_price = base_price * (1 + random.uniform(0.0001, 0.001))   # above baseline
-ask_price = base_price * (1 - random.uniform(0.0001, 0.001))   # below baseline
-```
-
-This is the **critical design choice**: bids are priced *above* the baseline and asks *below* it.
-When these land in the order book, resting asks are already below incoming bid prices and resting bids
-are above incoming ask prices, so almost every synthetic order immediately matches and generates a
-trade. Without this inversion, the spread would widen indefinitely and no trades would ever fire.
-
-Each order is a fully-formed JSON payload written directly to `incoming_orders` via `RPUSH` — it is
-indistinguishable from a human order submitted through the API gateway.
+RPUSH failures are counted in metrics and logged; successful pushes increment per-side counters.
 
 #### Throughput
 
@@ -567,7 +568,7 @@ Copy `backend/.env.example` to both profile files and adjust values per environm
 | `TRADE_HISTORY_CAP` | `2000` | Engine (max entries in `trade_history` list) |
 | `ORDER_BOOK_DEPTH` | `10` | Engine (price levels per side in DEPTH event) |
 | `MARKET_INITIAL_PRICE` | `150.0` | Generator (S₀) |
-| `MARKET_MU` | `0.00005` | Generator (GBM drift μ) |
+| `MARKET_MU` | `0.00005` | Generator (mean-reversion strength θ) |
 | `MARKET_SIGMA` | `0.0015` | Generator (GBM volatility σ) |
 | `MARKET_TICK_S` | `0.1` | Generator (sleep between ticks, seconds) |
 | `PUSHGATEWAY_URL` | (unset) | Engine / Generator / Portfolio (push metrics) |
@@ -579,6 +580,8 @@ Metrics export:
 - WebSocket Broadcaster exposes `GET /metrics` (Prometheus job: `broadcaster`)
 - Matching Engine / Market Generator / Portfolio Service push metrics to Pushgateway
   using `prometheus_client` (no HTTP `/metrics` server in those processes)
+- Prometheus scrapes `redis_exporter`, the jobs above, and `pushgateway` (see repo root `prometheus.yml`).
+- Grafana dashboards are **file-provisioned** from `grafana/` (see root `Readme.md` and `Deployment.md`).
 
 ---
 
@@ -608,11 +611,13 @@ their first Redis operation. Redis must be healthy before any Python process sta
 
 ## 8. Known Edge Cases & Design Decisions
 
-### Market Order Partial Fills
+### Market order partial fills and remainder
 
-If a `MARKET` order cannot be fully filled (e.g., not enough liquidity on the opposite side), the
-unfilled remainder is silently dropped — it is never added to the resting book. This mirrors standard
-exchange behavior. A log line is emitted: `"Market Buy partially filled. Remaining N canceled."`
+**MARKET** orders execute against the opposite book up to a **slippage cap** (~5% through the best
+price). If quantity remains, that remainder **rests** on the book at the cap price (behaving like a
+limit for the unfilled portion). **`FILLED`** is published only when the order’s quantity reaches
+zero. If the opposite side is **empty** on arrival, the order is **not** placed: it is removed from
+`order_map` and **`CANCELED`** is published.
 
 ### Lazy-Deleted Order Accumulation
 

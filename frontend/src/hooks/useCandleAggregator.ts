@@ -3,6 +3,7 @@ import type { CandlestickData, UTCTimestamp } from 'lightweight-charts';
 import type { TradeEvent } from '../types/market';
 import { theme } from '../theme';
 import { candleLog } from '../utils/logger';
+import { utcSecondsToChartLocalDisplay } from '../utils/chartAggregation';
 
 export type VolumeBar = {
   time:  UTCTimestamp;
@@ -42,10 +43,10 @@ export function useCandleAggregator(
   useEffect(() => {
     if (!lastTrade) return;
 
-    // Round down to the nearest bucket boundary
-    const bucketTime = (
-      Math.floor(Date.now() / (intervalSec * 1000)) * intervalSec
-    ) as UTCTimestamp;
+    // Bucket in real UTC seconds (server `ts` when present), then map for chart display.
+    const tsSec = lastTrade.ts ?? Date.now() / 1000;
+    const bucketUtc = Math.floor(tsSec / intervalSec) * intervalSec;
+    const bucketTime = utcSecondsToChartLocalDisplay(bucketUtc) as UTCTimestamp;
     const { price, volume } = lastTrade;
 
     if (!currentRef.current || currentRef.current.time !== bucketTime) {

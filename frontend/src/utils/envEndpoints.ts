@@ -28,3 +28,10 @@ export function getWebSocketMarketUrl(): string {
   }
   return 'ws://127.0.0.1:8000/ws/market';
 }
+
+/** IANA zone for time labels (e.g. Asia/Kolkata). Empty env = omit → browser local. */
+export function getDisplayTimeZone(): string | undefined {
+  const v = import.meta.env.VITE_DISPLAY_TIMEZONE as string | undefined;
+  const t = v === undefined || v === null ? '' : String(v).trim();
+  return t === '' ? undefined : t;
+}

@@ -21,6 +21,29 @@ export type AggregatedData = {
 };
 
 /**
+ * Lightweight Charts treats bar `time` as UTC for the scale; tick labels follow that,
+ * so wall clocks in IST (etc.) look "hours behind" unless we remap.
+ * See: https://tradingview.github.io/lightweight-charts/docs/time-zones
+ *
+ * Re-encodes a real UTC epoch second so the library prints the same **local** clock
+ * digits the user expects (browser timezone, e.g. Asia/Kolkata).
+ */
+export function utcSecondsToChartLocalDisplay(utcSec: number): number {
+  const d = new Date(utcSec * 1000);
+  return (
+    Date.UTC(
+      d.getFullYear(),
+      d.getMonth(),
+      d.getDate(),
+      d.getHours(),
+      d.getMinutes(),
+      d.getSeconds(),
+      d.getMilliseconds(),
+    ) / 1000
+  );
+}
+
+/**
  * Aggregate raw trade entries (oldest → newest) into OHLCV candle data and
  * matching volume histogram bars for the given interval bucket size.
  *
@@ -35,7 +58,8 @@ export function aggregateToCandles(
   const buckets = new Map<number, Bucket>();
 
   for (const trade of trades) {
-    const t = (Math.floor(trade.ts / intervalSec) * intervalSec) as UTCTimestamp;
+    const bucketUtc = Math.floor(trade.ts / intervalSec) * intervalSec;
+    const t = utcSecondsToChartLocalDisplay(bucketUtc) as UTCTimestamp;
     const b = buckets.get(t);
     if (!b) {
       buckets.set(t, {

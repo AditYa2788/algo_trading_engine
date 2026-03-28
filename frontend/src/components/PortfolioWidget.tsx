@@ -19,13 +19,18 @@ function PortfolioWidgetInner() {
   const realizedPnl = usePortfolioStore((s) => s.realizedPnl);
   const lastTrade   = useMarketStore((s) => s.lastTrade);
 
-  const markPrice   = lastTrade?.price ?? 0;
+  /** TRADE events only — absent before first live tick; do not use 0 as mark (would fake huge U P&L). */
+  const markPrice   = lastTrade?.price;
   const available   = cash - held;
   const money = (n: number) => (loaded ? `$${fmt(n)}` : '—');
-  const unrealizedPnl = position !== 0
+  const hasMark     = markPrice !== undefined && markPrice > 0;
+  const unrealizedPnl = position !== 0 && hasMark
     ? (markPrice - avgCost) * position
-    : 0;
-  const totalPnl = realizedPnl + unrealizedPnl;
+    : position !== 0 && !hasMark
+      ? null
+      : 0;
+  const totalPnl =
+    unrealizedPnl === null ? null : realizedPnl + unrealizedPnl;
 
   const rows: { label: string; value: string; color: string }[] = [
     { label: 'Cash',           value: money(cash),        color: theme.text.primary },
@@ -36,8 +41,16 @@ function PortfolioWidgetInner() {
     { label: 'Position',       value: loaded ? `${fmt(position, 4)}` : '—',  color: position > 0 ? theme.trade.bid : position < 0 ? theme.trade.ask : theme.text.secondary },
     { label: 'Avg Cost',       value: money(avgCost),     color: theme.text.secondary },
     { label: 'Realised P&L',   value: money(realizedPnl), color: realizedPnl >= 0 ? theme.trade.bid : theme.trade.ask },
-    { label: 'Unrealised P&L', value: loaded ? `$${fmt(unrealizedPnl)}` : '—', color: unrealizedPnl >= 0 ? theme.trade.bid : theme.trade.ask },
-    { label: 'Total P&L',      value: loaded ? `$${fmt(totalPnl)}` : '—',    color: totalPnl >= 0 ? theme.trade.bid : theme.trade.ask },
+    {
+      label: 'Unrealised P&L',
+      value:   loaded && unrealizedPnl !== null ? `$${fmt(unrealizedPnl)}` : '—',
+      color:   unrealizedPnl === null ? theme.text.muted : unrealizedPnl >= 0 ? theme.trade.bid : theme.trade.ask,
+    },
+    {
+      label: 'Total P&L',
+      value:   loaded && totalPnl !== null ? `$${fmt(totalPnl)}` : '—',
+      color:   totalPnl === null ? theme.text.muted : totalPnl >= 0 ? theme.trade.bid : theme.trade.ask,
+    },
   ];
 
   return (
@@ -52,7 +65,7 @@ function PortfolioWidgetInner() {
         >
           Portfolio
         </span>
-        {markPrice > 0 && (
+        {hasMark && markPrice !== undefined && (
           <span className="text-xs font-mono" style={{ color: theme.text.muted }}>
             Mark ${fmt(markPrice)}
           </span>

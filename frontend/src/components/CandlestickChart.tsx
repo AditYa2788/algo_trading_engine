@@ -60,7 +60,11 @@ function CandlestickChartInner() {
   // ── Effect 2: Append every live trade to the persistent buffer ───────────
   useEffect(() => {
     if (!lastTrade) return;
-    allTradesRef.current.push({ price: lastTrade.price, volume: lastTrade.volume, ts: Date.now() / 1000 });
+    allTradesRef.current.push({
+      price:  lastTrade.price,
+      volume: lastTrade.volume,
+      ts:     lastTrade.ts ?? Date.now() / 1000,
+    });
     setTotalTrades(allTradesRef.current.length);
   }, [lastTrade]);
 

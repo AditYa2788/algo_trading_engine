@@ -1,6 +1,15 @@
 import { memo } from 'react';
 import { useOrderStore, type MyOrder, type OrderStatus } from '../../store/orderStore';
 import { theme } from '../../theme';
+import { getDisplayTimeZone } from '../../utils/envEndpoints';
+
+const DISPLAY_TZ = getDisplayTimeZone();
+const TIME_OPTS: Intl.DateTimeFormatOptions = {
+  hour:   '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  ...(DISPLAY_TZ ? { timeZone: DISPLAY_TZ } : {}),
+};
 
 const STATUS_COLOR: Record<OrderStatus, string> = {
   pending:  theme.status.connecting,
@@ -26,11 +35,7 @@ function StatusBadge({ status }: { status: OrderStatus }) {
 }
 
 function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) => void }) {
-  const time = new Date(order.timestamp * 1000).toLocaleTimeString(undefined, {
-    hour:   '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  const time = new Date(order.timestamp * 1000).toLocaleTimeString(undefined, TIME_OPTS);
   const sideColor = order.side === 'BUY' ? theme.trade.bid : theme.trade.ask;
   const canCancel = order.status === 'active' || order.status === 'pending';
 

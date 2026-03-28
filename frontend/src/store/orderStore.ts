@@ -1,10 +1,11 @@
 import { create } from 'zustand';
 import axios from 'axios';
+import { getApiBaseUrl } from '../utils/envEndpoints';
 import { useMarketStore } from './marketStore';
 import { useAuthStore } from './authStore';
 import { orderLog } from '../utils/logger';
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8080';
+const API_URL = getApiBaseUrl();
 const SYMBOL  = import.meta.env.VITE_SYMBOL  ?? 'SYNTH';
 
 // ── Types ─────────────────────────────────────────────────────────────────────

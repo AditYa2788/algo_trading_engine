@@ -2,10 +2,11 @@ import { create } from 'zustand';
 import axios from 'axios';
 import { useMarketStore } from './marketStore';
 import { useAuthStore } from './authStore';
+import { getApiBaseUrl } from '../utils/envEndpoints';
 import { orderLog } from '../utils/logger';
 import type { PortfolioEvent } from '../types/market';
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8080';
+const API_URL = getApiBaseUrl();
 
 export interface PortfolioState {
   cash:        number;

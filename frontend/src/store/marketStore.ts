@@ -10,9 +10,8 @@ import type {
   PortfolioEvent,
   TradeEvent,
 } from '../types/market';
+import { getWebSocketMarketUrl } from '../utils/envEndpoints';
 import { wsLog, testLog } from '../utils/logger';
-
-const WS_URL          = import.meta.env.VITE_WS_URL ?? 'ws://localhost:8000/ws/market';
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS  = 30_000;
 const TEST_TICK_MS    = 150;
@@ -52,10 +51,11 @@ function startLiveMode(set: SetMarket): () => void {
   function connect() {
     if (unmounted) return;
 
-    wsLog.info(`Connecting to ${WS_URL} …`);
+    const wsUrl = getWebSocketMarketUrl();
+    wsLog.info(`Connecting to ${wsUrl} …`);
     set({ status: 'connecting', error: null });
 
-    ws = new WebSocket(WS_URL);
+    ws = new WebSocket(wsUrl);
 
     ws.onopen = () => {
       if (unmounted) { ws?.close(); return; }

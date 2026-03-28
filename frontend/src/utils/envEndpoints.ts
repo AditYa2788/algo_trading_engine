@@ -8,7 +8,8 @@ export function getApiBaseUrl(): string {
   const v = import.meta.env.VITE_API_URL as string | undefined;
   const t = v === undefined || v === null ? '' : String(v).trim();
   if (t === '' || t === '/') {
-    return import.meta.env.PROD ? '' : 'http://localhost:8080';
+    // 127.0.0.1 avoids slow / flaky dual-stack localhost resolution on some Linux setups.
+    return import.meta.env.PROD ? '' : 'http://127.0.0.1:8080';
   }
   return t.replace(/\/$/, '');
 }
@@ -25,5 +26,5 @@ export function getWebSocketMarketUrl(): string {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${window.location.host}/ws/market`;
   }
-  return 'ws://localhost:8000/ws/market';
+  return 'ws://127.0.0.1:8000/ws/market';
 }

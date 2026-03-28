@@ -1,0 +1,136 @@
+import { memo } from 'react';
+import { useOrderStore, type MyOrder, type OrderStatus } from '../../store/orderStore';
+import { theme } from '../../theme';
+
+const STATUS_COLOR: Record<OrderStatus, string> = {
+  pending:  theme.status.connecting,
+  active:   theme.status.connected,
+  filled:   theme.accent,
+  canceled: theme.text.muted,
+  error:    theme.status.disconnected,
+};
+
+function StatusBadge({ status }: { status: OrderStatus }) {
+  return (
+    <span
+      className="text-[10px] font-mono px-1 py-px rounded whitespace-nowrap"
+      style={{
+        color:           STATUS_COLOR[status],
+        backgroundColor: STATUS_COLOR[status] + '18',
+        border:          `1px solid ${STATUS_COLOR[status]}40`,
+      }}
+    >
+      {status.toUpperCase()}
+    </span>
+  );
+}
+
+function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) => void }) {
+  const time = new Date(order.timestamp * 1000).toLocaleTimeString(undefined, {
+    hour:   '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const sideColor = order.side === 'BUY' ? theme.trade.bid : theme.trade.ask;
+  const canCancel = order.status === 'active' || order.status === 'pending';
+
+  return (
+    <div
+      className="flex items-center gap-1.5 px-2 py-1.5 border-b text-[11px] font-mono tabular-nums"
+      style={{ borderColor: theme.border }}
+    >
+      <span
+        className="shrink-0 min-w-[5.5rem] whitespace-nowrap"
+        style={{ color: theme.text.muted }}
+      >
+        {time}
+      </span>
+      <span className="shrink-0 w-[26px] font-semibold" style={{ color: sideColor }}>
+        {order.side === 'BUY' ? 'B' : 'S'}
+      </span>
+      <span className="shrink-0 w-[54px] truncate" style={{ color: theme.text.secondary }}>
+        {order.price !== null ? `$${order.price.toFixed(2)}` : 'MKT'}
+      </span>
+      <span className="shrink-0 w-[38px] text-right" style={{ color: theme.text.secondary }}>
+        {order.qty}
+      </span>
+      <span className="flex-1 min-w-0 flex justify-center">
+        <StatusBadge status={order.status} />
+      </span>
+      <span className="shrink-0 w-[44px] text-right">
+        {canCancel ? (
+          <button
+            type="button"
+            onClick={() => onCancel(order.order_id)}
+            className="text-[10px] font-mono px-1 py-px rounded transition-colors"
+            style={{
+              color:           theme.status.disconnected,
+              backgroundColor: theme.status.disconnected + '15',
+              border:          `1px solid ${theme.status.disconnected}40`,
+              cursor:          'pointer',
+            }}
+          >
+            Cancel
+          </button>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
+function OrderHeaders() {
+  return (
+    <div
+      className="flex items-center gap-1.5 px-2 py-1 shrink-0 border-b text-[10px] font-mono tabular-nums"
+      style={{ borderColor: theme.border, color: theme.text.muted }}
+    >
+      <span className="shrink-0 min-w-[5.5rem] whitespace-nowrap">Time</span>
+      <span className="shrink-0 w-[26px]">Side</span>
+      <span className="shrink-0 w-[54px]">Price</span>
+      <span className="shrink-0 w-[38px] text-right">Qty</span>
+      <span className="flex-1 text-center">Status</span>
+      <span className="shrink-0 w-[44px]" />
+    </div>
+  );
+}
+
+function OpenOrdersListInner() {
+  const orders      = useOrderStore((s) => s.orders);
+  const cancelOrder = useOrderStore((s) => s.cancelOrder);
+
+  return (
+    <div
+      className="flex flex-col h-full min-h-0 overflow-hidden"
+      style={{ backgroundColor: theme.bg.secondary }}
+    >
+      <div
+        className="flex items-center justify-between px-3 py-1.5 shrink-0 border-b"
+        style={{ borderColor: theme.border }}
+      >
+        <span
+          className="text-xs font-mono font-semibold uppercase tracking-wider font-ui"
+          style={{ color: theme.text.secondary }}
+        >
+          Open orders
+        </span>
+        <span className="text-xs font-mono tabular-nums" style={{ color: theme.text.muted }}>
+          {orders.length}
+        </span>
+      </div>
+      <OrderHeaders />
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        {orders.length === 0 ? (
+          <div className="flex items-center justify-center h-full min-h-[80px]">
+            <span className="text-xs font-mono" style={{ color: theme.text.muted }}>
+              No orders yet
+            </span>
+          </div>
+        ) : (
+          orders.map((o) => <OrderRow key={o.order_id} order={o} onCancel={cancelOrder} />)
+        )}
+      </div>
+    </div>
+  );
+}
+
+export const OpenOrdersList = memo(OpenOrdersListInner);

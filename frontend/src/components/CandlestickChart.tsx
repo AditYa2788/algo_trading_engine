@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { CandlestickData, HistogramData, UTCTimestamp } from 'lightweight-charts';
 import { theme } from '../theme';
 import { useMarketStore } from '../store/marketStore';
@@ -24,7 +24,7 @@ function NoDataOverlay() {
   );
 }
 
-export function CandlestickChart() {
+function CandlestickChartInner() {
   const lastTrade     = useMarketStore((s) => s.lastTrade);
   const historyTrades = useMarketStore((s) => s.historyTrades);
   const [intervalSec, setIntervalSec] = useState<1 | 5>(1);
@@ -146,3 +146,5 @@ export function CandlestickChart() {
     </div>
   );
 }
+
+export const CandlestickChart = memo(CandlestickChartInner);

@@ -81,7 +81,19 @@ useMarketStore.subscribe(
 let prevToken: string | null = null;
 useAuthStore.subscribe((state) => {
   const token = state.accessToken;
-  if (token && token !== prevToken) {
+  if (!token) {
+    usePortfolioStore.setState({
+      cash:        100_000,
+      position:    0,
+      avgCost:     0,
+      realizedPnl: 0,
+      held:        0,
+      loaded:      false,
+    });
+    prevToken = null;
+    return;
+  }
+  if (token !== prevToken) {
     usePortfolioStore.getState().fetchInitial();
   }
   prevToken = token;

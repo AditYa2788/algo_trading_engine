@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import axios from 'axios';
 import { getApiBaseUrl } from '../utils/envEndpoints';
+import { formatApiError } from '../utils/apiError';
 import { orderLog } from '../utils/logger';
 
 const API_URL = getApiBaseUrl();
@@ -15,7 +16,7 @@ export interface AuthState {
 
   init:    () => Promise<void>;
   login:   (username: string, password: string) => Promise<boolean>;
-  logout:  () => void;
+  logout:  () => Promise<void>;
   refresh: () => Promise<boolean>;
 }
 
@@ -64,19 +65,21 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       orderLog.info(`Logged in as ${uname} (${user_id})`);
       return true;
     } catch (err) {
-      let msg = 'Login failed';
-      if (axios.isAxiosError(err)) {
-        msg = err.response?.data?.detail ?? err.message;
-      }
+      const msg = formatApiError(err);
       set({ loggingIn: false, loginError: msg });
       orderLog.error(`Login failed: ${msg}`);
       return false;
     }
   },
 
-  logout: () => {
+  logout: async () => {
+    try {
+      await axios.post(`${API_URL}/auth/logout`, {}, { withCredentials: true });
+    } catch {
+      /* still clear client session if the request fails (offline, etc.) */
+    }
     set({ accessToken: null, userId: null, username: null, loginError: null });
-    orderLog.info('Logged out');
+    orderLog.info('Logged out (refresh cookie cleared)');
   },
 
   refresh: async () => {
@@ -130,7 +133,7 @@ axios.interceptors.response.use(
         isRefreshing = false;
         if (ok) return axios(orig);
       }
-      useAuthStore.getState().logout();
+      void useAuthStore.getState().logout();
     }
     return Promise.reject(err);
   },

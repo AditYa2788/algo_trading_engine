@@ -1,7 +1,10 @@
 import os
 import asyncio
+import contextlib
 import json
 import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Response
 import redis.asyncio as redis
 
@@ -19,7 +22,18 @@ WS_HISTORY_LIMIT    = int(os.getenv('WS_HISTORY_LIMIT', '1000'))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | BROADCASTER | %(message)s")
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Background Redis listener; replaces deprecated @app.on_event('startup')."""
+    task = asyncio.create_task(redis_listener())
+    yield
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+app = FastAPI(lifespan=lifespan)
 
 # Broadcaster metrics are exposed via /metrics (Prometheus scrapes this container).
 _REGISTRY = CollectorRegistry()
@@ -111,40 +125,46 @@ async def redis_listener():
         logging.error(f"Redis Listener Error: {e}")
 
 
-@app.on_event("startup")
-async def startup_event():
-    asyncio.create_task(redis_listener())
-
-
 @app.websocket("/ws/market")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
+    joined = False
 
     # ── Step 1: send history BEFORE joining the broadcast pool ──────────────
-    # This guarantees no live message can arrive while we're sending history,
-    # eliminating the race condition entirely.
+    # If the client disconnects mid-send (e.g. React Strict Mode remount), do not
+    # add the socket to the pool or call receive_text() — that raises RuntimeError.
     try:
-        raw = await redis_client.lrange('trade_history', 0, WS_HISTORY_LIMIT - 1)
+        raw = await redis_client.lrange("trade_history", 0, WS_HISTORY_LIMIT - 1)
         if raw:
-            # lpush stores newest-first; reverse so the client gets oldest-first
             trades = [json.loads(t) for t in reversed(raw)]
-            await websocket.send_text(json.dumps({"event": "HISTORY", "trades": trades}))
+            payload = json.dumps({"event": "HISTORY", "trades": trades})
+            await websocket.send_text(payload)
             logging.info(f"Sent {len(trades)} historical trades to new client.")
             BROADCASTER_HISTORY_FRAMES_SENT_TOTAL.inc()
         else:
             logging.info("No trade history yet — skipping HISTORY frame.")
+    except WebSocketDisconnect:
+        logging.info("Client disconnected before HISTORY completed — closing handler.")
+        return
     except Exception as e:
         logging.error(f"Failed to send history to new client: {e}")
+        with contextlib.suppress(Exception):
+            await websocket.close(code=1011)
+        return
 
     # ── Step 2: now subscribe to live broadcast ──────────────────────────────
     manager.add(websocket)
+    joined = True
 
     try:
         while True:
             # Keep the connection alive; we don't expect client → server messages.
             await websocket.receive_text()
     except WebSocketDisconnect:
-        manager.remove(websocket)
+        pass
+    finally:
+        if joined:
+            manager.remove(websocket)
 
 
 if __name__ == "__main__":

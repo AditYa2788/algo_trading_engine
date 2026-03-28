@@ -12,8 +12,9 @@ import type {
 } from '../types/market';
 import { getWebSocketMarketUrl } from '../utils/envEndpoints';
 import { wsLog, testLog } from '../utils/logger';
-const BACKOFF_BASE_MS = 1_000;
-const BACKOFF_MAX_MS  = 30_000;
+/** First retry 400ms; caps at 5s so a few failures do not cost ~15s (1+2+4+8). */
+const BACKOFF_BASE_MS = 400;
+const BACKOFF_MAX_MS  = 5_000;
 const TEST_TICK_MS    = 150;
 const TEST_BASE_PRICE = 100;
 

@@ -134,9 +134,15 @@ async def get_current_user(request: Request) -> dict:
 
 app = FastAPI(title="NextBull Synthetic API Gateway")
 
+# Browsers reject credentialed requests when Access-Control-Allow-Origin is *.
+# withCredentials on login/refresh requires a concrete origin (e.g. http://localhost:5173).
+_cors_regex = os.getenv(
+    "CORS_ALLOW_ORIGIN_REGEX",
+    r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=_cors_regex,
     allow_methods=["*"],
     allow_headers=["*"],
     allow_credentials=True,
@@ -213,6 +219,19 @@ async def refresh(refresh_token: Optional[str] = Cookie(None)):
 
     GATEWAY_AUTH_REFRESH_TOTAL.inc()
     return {"access_token": new_access}
+
+
+@app.post("/auth/logout")
+async def logout(response: Response):
+    """Clear refresh cookie so the browser cannot obtain new access tokens after logout."""
+    # Must match path + httponly + samesite used in /auth/login or the browser keeps the old cookie.
+    response.delete_cookie(
+        key="refresh_token",
+        path="/auth",
+        httponly=True,
+        samesite="lax",
+    )
+    return {"ok": True}
 
 
 @app.get("/auth/me")

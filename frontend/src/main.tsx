@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import './store/orderStore'
 import App from './App.tsx'
 
-// StrictMode is intentionally omitted: it double-invokes effects in dev,
-// which creates orphaned WebSocket connections and noisy duplicate logs.
+// StrictMode is intentionally omitted: it double-invokes effects in dev.
 createRoot(document.getElementById('root')!).render(<App />)

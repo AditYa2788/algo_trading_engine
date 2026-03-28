@@ -8,8 +8,79 @@ body,
   padding: 0;
 }
 
+body {
+  font-family: Inter, system-ui, sans-serif;
+}
+
+.font-ui {
+  font-family: Inter, system-ui, sans-serif;
+}
+
 @media (min-width: 1024px) {
   body {
     overflow: hidden;
   }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ob-flash-bid-up {
+  from {
+    background-color: rgba(14, 203, 129, 0.32);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes ob-flash-bid-down {
+  from {
+    background-color: rgba(246, 70, 93, 0.22);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes ob-flash-ask-up {
+  from {
+    background-color: rgba(246, 70, 93, 0.32);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes ob-flash-ask-down {
+  from {
+    background-color: rgba(14, 203, 129, 0.2);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+.ob-flash-bid-up {
+  animation: ob-flash-bid-up 0.38s ease-out;
+}
+
+.ob-flash-bid-down {
+  animation: ob-flash-bid-down 0.38s ease-out;
+}
+
+.ob-flash-ask-up {
+  animation: ob-flash-ask-up 0.38s ease-out;
+}
+
+.ob-flash-ask-down {
+  animation: ob-flash-ask-down 0.38s ease-out;
 }

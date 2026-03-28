@@ -4,6 +4,8 @@ import { getApiBaseUrl } from '../utils/envEndpoints';
 import { useMarketStore } from './marketStore';
 import { useAuthStore } from './authStore';
 import { orderLog } from '../utils/logger';
+import { emitToast } from '../services/toastBus';
+import { formatApiError } from '../utils/apiError';
 
 const API_URL = getApiBaseUrl();
 const SYMBOL  = import.meta.env.VITE_SYMBOL  ?? 'SYNTH';
@@ -42,7 +44,7 @@ interface OrderState {
   orders:      MyOrder[];
   placing:     boolean;
   placeError:  string | null;
-  placeOrder:  (params: PlaceOrderParams) => Promise<void>;
+  placeOrder:  (params: PlaceOrderParams) => Promise<boolean>;
   cancelOrder: (order_id: string) => Promise<void>;
   fetchOrders: () => Promise<void>;
   _syncFilled:   (order_id: string) => void;
@@ -94,14 +96,17 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     pendingFilledIds.add(order_id);
     if (!userOrderIds.has(order_id)) return;
 
-    const inStore = get().orders.some((o) => o.order_id === order_id);
+    const before = get().orders;
+    const inStore = before.some((o) => o.order_id === order_id);
     if (inStore) {
+      const wasActive = before.some((o) => o.order_id === order_id && o.status === 'active');
       orderLog.info(`FILLED confirmed for order ${order_id} — status → filled`);
       set((s) => ({
         orders: s.orders.map((o) =>
           o.order_id === order_id ? { ...o, status: 'filled' } : o,
         ),
       }));
+      if (wasActive) emitToast(`Order ${order_id.slice(0, 8)}… filled`, 'success');
     } else {
       orderLog.info(`FILLED buffered for order ${order_id} — HTTP 201 not yet received`);
     }
@@ -110,14 +115,20 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   _syncCanceled: (order_id: string) => {
     if (!userOrderIds.has(order_id)) return;
 
-    const inStore = get().orders.some((o) => o.order_id === order_id);
+    const before = get().orders;
+    const inStore = before.some((o) => o.order_id === order_id);
     if (inStore) {
+      const wasOpen = before.some(
+        (o) =>
+          o.order_id === order_id && (o.status === 'active' || o.status === 'pending'),
+      );
       orderLog.info(`CANCELED confirmed for order ${order_id} — status → canceled`);
       set((s) => ({
         orders: s.orders.map((o) =>
           o.order_id === order_id ? { ...o, status: 'canceled' } : o,
         ),
       }));
+      if (wasOpen) emitToast(`Order ${order_id.slice(0, 8)}… canceled`, 'info');
     } else {
       orderLog.warn(`CANCELED received for order ${order_id} — not found in local list`);
     }
@@ -172,13 +183,19 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       };
 
       set((s) => ({ orders: [newOrder, ...s.orders] }));
+      emitToast(
+        alreadyFilled
+          ? `${params.side} ${params.qty} filled immediately`
+          : `${params.side} ${params.qty} accepted`,
+        alreadyFilled ? 'success' : 'info',
+      );
+      return true;
     } catch (err) {
-      let msg = 'Order failed.';
-      if (axios.isAxiosError(err)) {
-        msg = err.response?.data?.detail ?? err.message;
-      }
+      const msg = formatApiError(err);
       orderLog.error(`Place order failed: ${msg}`);
       set({ placeError: msg });
+      emitToast(msg, 'error');
+      return false;
     } finally {
       set({ placing: false });
     }
@@ -197,9 +214,9 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       await axios.delete(`${API_URL}/api/orders/${order_id}`);
       orderLog.info(`Cancel queued at gateway for ${order_id}`);
     } catch (err) {
-      let reason = 'unknown';
-      if (axios.isAxiosError(err)) reason = err.response?.data?.detail ?? err.message;
+      const reason = formatApiError(err);
       orderLog.warn(`Cancel HTTP failed for ${order_id} (${reason}) — rolling back`);
+      emitToast(`Cancel failed: ${reason}`, 'error');
 
       set((s) => ({
         orders: s.orders.map((o) =>
@@ -236,11 +253,18 @@ useMarketStore.subscribe(
   },
 );
 
-// Fetch persisted orders after login or session restore
+// Fetch persisted orders after login or session restore; clear on logout
 let prevAuthToken: string | null = null;
 useAuthStore.subscribe((state) => {
   const token = state.accessToken;
-  if (token && token !== prevAuthToken) {
+  if (!token) {
+    pendingFilledIds.clear();
+    userOrderIds.clear();
+    useOrderStore.setState({ orders: [], placeError: null });
+    prevAuthToken = null;
+    return;
+  }
+  if (token !== prevAuthToken) {
     useOrderStore.getState().fetchOrders();
   }
   prevAuthToken = token;

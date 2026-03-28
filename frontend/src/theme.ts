@@ -1,28 +1,33 @@
 export const theme = {
   bg: {
-    primary: '#0d1117',    // deepest background
-    secondary: '#161b22',  // panels, cards
-    tertiary: '#21262d',   // inputs, hover states
+    primary:   '#0b0e11',
+    secondary: '#1e2329',
+    tertiary:  '#252a34',
   },
-  border: '#30363d',
+  border: '#2b3139',
   text: {
-    primary: '#e6edf3',
-    secondary: '#8b949e',
-    muted: '#484f58',
+    primary:   '#eaecef',
+    secondary: '#848e9c',
+    muted:     '#5e6673',
+  },
+  /** Bid / ask semantic (UI + chart bodies). */
+  trade: {
+    bid: '#0ecb81',
+    ask: '#f6465d',
   },
   chart: {
-    bull: '#26a69a',       // teal green  – rising candle body
-    bear: '#ef5350',       // red         – falling candle body
-    wickBull: '#26a69a',
-    wickBear: '#ef5350',
+    bull:      '#0ecb81',
+    bear:      '#f6465d',
+    wickBull:  '#0ecb81',
+    wickBear:  '#f6465d',
     crosshair: '#58a6ff',
-    grid: '#1c2128',
-    watermark: '#21262d',
+    grid:      '#1c2128',
+    watermark: '#252a34',
   },
   status: {
-    connected: '#3fb950',
-    connecting: '#d29922',
-    disconnected: '#f85149',
+    connected:    '#0ecb81',
+    connecting:   '#d29922',
+    disconnected: '#f6465d',
   },
   accent: '#58a6ff',
 } as const;

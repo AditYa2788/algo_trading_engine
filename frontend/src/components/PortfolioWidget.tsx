@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { usePortfolioStore } from '../store/portfolioStore';
 import { useMarketStore } from '../store/marketStore';
 import { theme } from '../theme';
@@ -9,7 +10,7 @@ function fmt(n: number, decimals = 2): string {
   });
 }
 
-export function PortfolioWidget() {
+function PortfolioWidgetInner() {
   const cash        = usePortfolioStore((s) => s.cash);
   const held        = usePortfolioStore((s) => s.held);
   const position    = usePortfolioStore((s) => s.position);
@@ -30,11 +31,11 @@ export function PortfolioWidget() {
     ...(held > 0
       ? [{ label: 'Reserved',  value: `$${fmt(held)}`,        color: '#f59e0b' }]
       : []),
-    { label: 'Position',       value: `${fmt(position, 4)}`,  color: position > 0 ? theme.chart.bull : position < 0 ? theme.chart.bear : theme.text.secondary },
+    { label: 'Position',       value: `${fmt(position, 4)}`,  color: position > 0 ? theme.trade.bid : position < 0 ? theme.trade.ask : theme.text.secondary },
     { label: 'Avg Cost',       value: `$${fmt(avgCost)}`,     color: theme.text.secondary },
-    { label: 'Realised P&L',   value: `$${fmt(realizedPnl)}`, color: realizedPnl >= 0 ? theme.chart.bull : theme.chart.bear },
-    { label: 'Unrealised P&L', value: `$${fmt(unrealizedPnl)}`, color: unrealizedPnl >= 0 ? theme.chart.bull : theme.chart.bear },
-    { label: 'Total P&L',      value: `$${fmt(totalPnl)}`,    color: totalPnl >= 0 ? theme.chart.bull : theme.chart.bear },
+    { label: 'Realised P&L',   value: `$${fmt(realizedPnl)}`, color: realizedPnl >= 0 ? theme.trade.bid : theme.trade.ask },
+    { label: 'Unrealised P&L', value: `$${fmt(unrealizedPnl)}`, color: unrealizedPnl >= 0 ? theme.trade.bid : theme.trade.ask },
+    { label: 'Total P&L',      value: `$${fmt(totalPnl)}`,    color: totalPnl >= 0 ? theme.trade.bid : theme.trade.ask },
   ];
 
   return (
@@ -78,3 +79,5 @@ export function PortfolioWidget() {
     </div>
   );
 }
+
+export const PortfolioWidget = memo(PortfolioWidgetInner);

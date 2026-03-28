@@ -5,7 +5,6 @@ import json
 import logging
 import hashlib
 import hmac
-from pathlib import Path
 from typing import Optional
 
 import jwt

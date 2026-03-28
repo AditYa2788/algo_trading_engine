@@ -56,8 +56,9 @@ class SyntheticMarketGenerator:
     def __init__(self, symbol, initial_price=100.0, mu=0.0001, sigma=0.001):
         self.symbol = symbol
         self.S_t = initial_price
-        self.S_bar = initial_price # Baseline price for mean reversion
-        self.theta = 0.0005        # Speed of mean reversion
+        self.S_bar = initial_price  # Baseline price for mean reversion
+        # Mean-reversion strength; driven by MARKET_MU (third ctor arg) from env
+        self.theta = max(mu, 1e-9)
         self.sigma = sigma
         
         try:

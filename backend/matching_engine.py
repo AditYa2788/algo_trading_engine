@@ -150,7 +150,19 @@ class OrderBook:
 
         if order_type == "MARKET":
             if not available_ask_prices:
-                logging.warning(f"Market Buy {buy_order.get('order_id')} canceled: Book empty, cannot calculate protection price.")
+                oid = buy_order.get("order_id")
+                logging.warning(
+                    "Market Buy %s canceled: Book empty, cannot calculate protection price.",
+                    oid,
+                )
+                if oid and oid in self.order_map:
+                    del self.order_map[oid]
+                    ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
+                if oid:
+                    self.redis.publish(
+                        REDIS_PUBSUB_CHANNEL,
+                        json.dumps({"event": "CANCELED", "order_id": oid}),
+                    )
                 return
             # Slippage Protection: 5% worse than best ask
             best_ask = available_ask_prices[0]
@@ -235,7 +247,19 @@ class OrderBook:
 
         if order_type == "MARKET":
             if not available_bid_prices:
-                logging.warning(f"Market Sell {sell_order.get('order_id')} canceled: Book empty, cannot calculate protection price.")
+                oid = sell_order.get("order_id")
+                logging.warning(
+                    "Market Sell %s canceled: Book empty, cannot calculate protection price.",
+                    oid,
+                )
+                if oid and oid in self.order_map:
+                    del self.order_map[oid]
+                    ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
+                if oid:
+                    self.redis.publish(
+                        REDIS_PUBSUB_CHANNEL,
+                        json.dumps({"event": "CANCELED", "order_id": oid}),
+                    )
                 return
             # Slippage Protection: 5% worse than best bid
             best_bid = available_bid_prices[0]

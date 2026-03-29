@@ -4,5 +4,7 @@ comments
 __pycache__
 
 
-.env*
+.env
+.env.prod
+.env.local
 *.rdb

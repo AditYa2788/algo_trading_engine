@@ -17,15 +17,25 @@ This repo now supports explicit local/prod env profiles:
 - Backend: `backend/.env.local` and `backend/.env.prod`
 - Frontend: `frontend/.env.local` and `frontend/.env.prod`
 
-Compose defaults to prod backend env and prod frontend build profile:
+Compose-level variables live in the **root `.env` file** (auto-loaded by Docker Compose):
 
-- `BACKEND_ENV_FILE=./backend/.env.prod` (default)
-- `FRONTEND_ENV=prod` (default, selects `frontend/.env.prod` during image build)
+```
+BACKEND_ENV_FILE=./backend/.env.prod
+FRONTEND_ENV=prod
+CADDY_HOST=yourdomain.com
+```
 
-For production deployment, run:
+Copy the template and fill in your values:
 
 ```bash
-BACKEND_ENV_FILE=./backend/.env.prod FRONTEND_ENV=prod docker compose up -d --build
+cp .env.example .env
+# edit .env — set CADDY_HOST to your domain
+```
+
+Then deploy:
+
+```bash
+docker compose up -d --build
 ```
 
 ---
@@ -48,11 +58,7 @@ The `Caddyfile` uses `{$CADDY_HOST::80}` as its site address. When `CADDY_HOST` 
 binds `:80` (HTTP-only, local dev). When set to a domain, Caddy automatically obtains and renews a
 Let’s Encrypt certificate — no file edits required.
 
-Pass it at deploy time:
-
-```bash
-CADDY_HOST=yourdomain.com docker compose up -d --build
-```
+Set it in the root `.env` file (see §0) — Compose loads it automatically for all services.
 
 **Optional — `www` redirect and ACME email:** if you want to redirect `www` or register a specific
 email with Let’s Encrypt, add a global block and a `www` block directly in `Caddyfile`:

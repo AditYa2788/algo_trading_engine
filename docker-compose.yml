@@ -13,6 +13,13 @@ services:
     container_name: nextbull_caddy
     ports:
       - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - CADDY_HOST=${CADDY_HOST::80}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
     networks:
       - public_net
       - internal_net
@@ -197,3 +204,5 @@ services:
 volumes:
   redis_data:
   grafana_data:
+  caddy_data:
+  caddy_config:

@@ -42,69 +42,45 @@ If you also want `www.example.com`, create a DNS `A` record for it too.
 
 ---
 
-## 2. Update `Caddyfile` for TLS
+## 2. Enable TLS — set `CADDY_HOST`
 
-Right now the repo’s `Caddyfile` listens on `:80` (HTTP-only). To enable TLS, update it to use your domain(s).
+The `Caddyfile` uses `{$CADDY_HOST::80}` as its site address. When `CADDY_HOST` is unset, Caddy
+binds `:80` (HTTP-only, local dev). When set to a domain, Caddy automatically obtains and renews a
+Let’s Encrypt certificate — no file edits required.
 
-Recommended pattern:
+Pass it at deploy time:
 
-1. Add global ACME email (LetsEncrypt registration)
-2. Replace `:80 { ... }` with `example.com { ... }`
-3. Optionally add a `www` redirect to the apex domain
+```bash
+CADDY_HOST=yourdomain.com docker compose up -d --build
+```
 
-Example structure (keep your existing `handle /api`, `handle /auth`, `handle /ws`, the **`@grafana path_regexp ^/grafana($|/)`** block for Grafana, and SPA catch-all inside the `example.com { ... }` block):
+**Optional — `www` redirect and ACME email:** if you want to redirect `www` or register a specific
+email with Let’s Encrypt, add a global block and a `www` block directly in `Caddyfile`:
 
 ```caddyfile
 {
   email you@example.com
 }
 
-example.com {
-  # (paste your existing routes here)
+{$CADDY_HOST::80} {
+  # existing routes unchanged
 }
 
-www.example.com {
-  redir https://example.com{uri} permanent
+www.yourdomain.com {
+  redir https://yourdomain.com{uri} permanent
 }
-```
-
-Rebuild the Caddy image only after updating `Caddyfile`:
-
-```bash
-docker compose up --build
 ```
 
 ---
 
-## 3. Update `docker-compose.yml` for HTTPS + certificate persistence
+## 3. Certificate persistence — already handled
 
-In `docker-compose.yml`, ensure the `caddy` service publishes both ports and stores certificates persistently.
+`docker-compose.yml` already publishes ports `80`, `443`, and `443/udp`, and mounts named volumes
+`caddy_data` and `caddy_config` into the Caddy container. Caddy stores ACME certificates in
+`caddy_data` so they survive container restarts and `docker compose down` without being re-requested
+(Let's Encrypt rate-limits re-issuance).
 
-1. Add `ports: - "443:443"` in addition to the existing `80:80`
-2. Add volumes for `/data` and `/config` (Caddy stores ACME certs/state there)
-
-Skeleton change:
-
-```yaml
-services:
-  caddy:
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - caddy_data:/data
-      - caddy_config:/config
-
-volumes:
-  caddy_data:
-  caddy_config:
-```
-
-Then run:
-
-```bash
-docker compose up -d --build
-```
+No manual changes needed.
 
 ---
 
@@ -132,8 +108,9 @@ in `frontend/.env.prod` and rebuild the Caddy image.
 ## 5. Grafana (subpath + provisioning)
 
 - UI path: **`https://your.domain/grafana/`** (or `http://localhost/grafana/` in dev compose).
-- **`GF_SERVER_ROOT_URL`** must match what users type in the browser, including scheme and optional
-  trailing slash, e.g. `https://example.com/grafana/` — update **`docker-compose.yml`** for production.
+- **`GF_SERVER_ROOT_URL`** is hardcoded to `http://localhost/grafana/` in `docker-compose.yml`. No
+  update needed for production — Caddy is the TLS terminator so Grafana always receives plain HTTP
+  internally; only the subpath `/grafana/` matters for asset URL generation.
 - **`GF_SERVER_SERVE_FROM_SUB_PATH=true`** is already set.
 - **`GF_SERVER_HTTP_ADDR=0.0.0.0`** avoids IPv6-only listen issues behind Docker (Caddy 502).
 - Dashboards and the Prometheus datasource are **file-provisioned** from **`grafana/provisioning/`**

@@ -16,7 +16,7 @@ services:
       - "443:443"
       - "443:443/udp"
     environment:
-      - CADDY_HOST=${CADDY_HOST::80}
+      - CADDY_HOST
     volumes:
       - caddy_data:/data
       - caddy_config:/config

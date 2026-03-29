@@ -31,8 +31,10 @@ from prometheus_client import Counter, CollectorRegistry
 
 from metrics_push import PushGatewayPusher
 from env_loader import load_backend_env
+from log_config import setup_logging
 
 load_backend_env()
+setup_logging("portfolio")
 
 REDIS_HOST           = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT           = int(os.getenv('REDIS_PORT', '6379'))
@@ -41,7 +43,6 @@ REDIS_PUBSUB_CHANNEL = os.getenv('REDIS_PUBSUB_CHANNEL', 'market_updates')
 STARTING_CAPITAL     = float(os.getenv('STARTING_CAPITAL', '100000'))
 METRICS_PUSH_INTERVAL_SEC = float(os.getenv('METRICS_PUSH_INTERVAL_SEC', '10'))
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s | PORTFOLIO | %(message)s")
 
 # Portfolio service metrics are exported via Pushgateway.
 _REGISTRY = CollectorRegistry()

@@ -138,6 +138,38 @@ services:
     restart: unless-stopped
 
   # ── 4. OBSERVABILITY STACK ──────────────────────────────────────────────────
+  # ── 4a. LOG AGGREGATION (Loki + Promtail) ───────────────────────────────────
+  loki:
+    image: grafana/loki:latest
+    container_name: nextbull_loki
+    user: root   # named volume is root-owned; loki uid 10001 can't mkdir otherwise
+    command: -config.file=/etc/loki/loki-config.yaml
+    volumes:
+      - ./loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki_data:/loki
+    networks:
+      - internal_net
+    expose:
+      - "3100"
+    restart: unless-stopped
+
+  promtail:
+    image: grafana/promtail:latest
+    container_name: nextbull_promtail
+    command: -config.file=/etc/promtail/promtail-config.yaml
+    volumes:
+      - ./promtail/promtail-config.yaml:/etc/promtail/promtail-config.yaml:ro
+      # Docker socket — lets Promtail discover containers and read their logs.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Positions file — survives restarts so logs aren't re-ingested from scratch.
+      - promtail_positions:/run/promtail
+    networks:
+      - internal_net
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+
   redis_exporter:
     image: oliver006/redis_exporter:alpine
     container_name: nextbull_redis_exporter
@@ -206,3 +238,5 @@ volumes:
   grafana_data:
   caddy_data:
   caddy_config:
+  loki_data:
+  promtail_positions:

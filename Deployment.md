@@ -119,21 +119,94 @@ in `frontend/.env.prod` and rebuild the Caddy image.
   internally; only the subpath `/grafana/` matters for asset URL generation.
 - **`GF_SERVER_SERVE_FROM_SUB_PATH=true`** is already set.
 - **`GF_SERVER_HTTP_ADDR=0.0.0.0`** avoids IPv6-only listen issues behind Docker (Caddy 502).
-- Dashboards and the Prometheus datasource are **file-provisioned** from **`grafana/provisioning/`**
-  and **`grafana/dashboards/`**. The datasource UID is **`nextbull-prometheus`** (do not duplicate
-  that UID in the Grafana DB or provisioning will fail — wipe the `grafana_data` volume or delete the
-  conflicting datasource if you see a crash loop).
+- Two datasources and two dashboards are **file-provisioned** from **`grafana/provisioning/`** and
+  **`grafana/dashboards/`** on every Grafana startup:
+
+| Datasource UID | Type | Used by |
+|---|---|---|
+| `nextbull-prometheus` | Prometheus | Synthetic Bull — Overview dashboard |
+| `nextbull-loki` | Loki | Synthetic Bull — Logs dashboard |
+
+Do not duplicate these UIDs in the Grafana DB — if you see a crash loop on startup, wipe the
+`grafana_data` volume (`docker compose down -v grafana`) and let provisioning re-create them.
+
+**Loki note:** The `loki` container runs as `root` (`user: root` in compose) because Docker named
+volumes are owned by `root:root` at creation and Loki's default uid `10001` cannot create its
+`/loki/chunks`, `/loki/rules`, and `/loki/compactor` subdirectories otherwise. This is consistent
+with Grafana's own quickstart examples. The `promtail` container mounts `/var/run/docker.sock`
+read-only to discover and tail container logs; the log pipeline extracts `service` and `level`
+labels from the JSON lines emitted by the Python services.
 
 ---
 
-## 6. Verify after deployment
+## 6. Rolling updates (live server — containers already running)
+
+When services are already running in production and you push new code, use this procedure to
+minimise downtime. All state is in Redis and named Docker volumes, so the engine, portfolio
+service, and gateway can be restarted without losing the order book's in-flight queue.
+
+### Step 1 — Pull and build new images on the server
+
+```bash
+git pull
+docker compose build
+```
+
+`build` only rebuilds images; it does not touch running containers.
+
+### Step 2 — Roll backend services (sub-second reconnect)
+
+Replace backend containers one group at a time. Caddy keeps retrying upstream connections during
+the restart window (~1–3 s per service) so active WebSocket clients get a brief reconnect, not a
+hard 502.
+
+```bash
+# Stateless workers — safe to restart immediately
+docker compose up -d --no-deps engine generator portfolio
+
+# HTTP + WS services — restart after workers are up
+docker compose up -d --no-deps gateway broadcaster
+```
+
+### Step 3 — Roll the edge proxy + frontend (2–5 s frontend downtime)
+
+```bash
+docker compose up -d --no-deps caddy
+```
+
+Caddy rebuilds the React bundle during its image build. Connected browser tabs will reload once
+the new Caddy container is up. TLS certificates in the `caddy_data` volume are unaffected.
+
+### Step 4 — Roll observability stack (no user-facing impact)
+
+```bash
+docker compose up -d --no-deps prometheus pushgateway redis_exporter loki promtail grafana
+```
+
+Loki persists its chunks in `loki_data`; Promtail persists read positions in `promtail_positions`.
+Both survive container replacement without re-ingesting old logs.
+
+### Full replacement (acceptable brief downtime)
+
+If don't need the above granularity, a single command replaces everything and Compose handles
+dependency ordering:
+
+```bash
+BACKEND_ENV_FILE=./backend/.env.prod FRONTEND_ENV=prod docker compose up -d --build --remove-orphans
+```
+
+---
+
+## 7. Verify after deployment
 
 1. Open your domain in a browser: `https://example.com`
 2. Confirm:
    - API works: `/api/orders` responds correctly (in browser devtools)
    - WebSocket connects: look for a `wss://example.com/ws/market` connection
    - Trading terminal loads the chart and depth
-3. Grafana: open `/grafana/`, confirm folder **Synthetic Bull** and datasource **Prometheus (Synthetic Bull)**.
+3. Grafana: open `/grafana/`, confirm folder **Synthetic Bull** contains both dashboards:
+   - **Synthetic Bull — Overview** (metrics)
+   - **Synthetic Bull — Logs** (Loki) — should show log lines within ~30 s of startup
 4. If Caddy fails to issue certs, check:
    - ports `80` and `443` are reachable
    - DNS points to the server

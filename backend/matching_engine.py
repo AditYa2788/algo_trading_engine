@@ -9,8 +9,10 @@ from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 from metrics_push import PushGatewayPusher
 from env_loader import load_backend_env
+from log_config import setup_logging
 
 load_backend_env()
+setup_logging("engine")
 
 REDIS_HOST           = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT           = int(os.getenv('REDIS_PORT', '6379'))
@@ -21,7 +23,6 @@ ORDER_BOOK_DEPTH     = int(os.getenv('ORDER_BOOK_DEPTH', '10'))
 METRICS_PUSH_INTERVAL_SEC = float(os.getenv('METRICS_PUSH_INTERVAL_SEC', '10'))
 BLPOP_TIMEOUT_SEC = float(os.getenv('BLPOP_TIMEOUT_SEC', '1'))
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s | ENGINE | %(message)s")
 
 # Matching engine metrics are exported via Pushgateway (no HTTP server in this process).
 _REGISTRY = CollectorRegistry()

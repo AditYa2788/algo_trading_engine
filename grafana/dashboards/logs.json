@@ -1,0 +1,230 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": false,
+      "keepTime": true,
+      "tags": [],
+      "targetBlank": false,
+      "title": "← Metrics overview",
+      "tooltip": "",
+      "type": "link",
+      "url": "/d/synthetic-bull-overview"
+    }
+  ],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 1,
+      "title": "Overview",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Log lines emitted per second, broken down by service.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "normal" }
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 1 },
+      "id": 2,
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "expr": "sum by (service) (rate({service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "{{service}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Log rate by service",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Rate of ERROR and WARNING log lines per service.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "normal" }
+          },
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": ".*ERROR.*" },
+            "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": ".*WARNING.*" },
+            "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }]
+          }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 1 },
+      "id": 3,
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "expr": "sum by (service, level) (rate({service=~\"$service\", level=~\"ERROR|WARNING\"}[$__rate_interval]))",
+          "legendFormat": "{{service}} / {{level}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Error & Warning rate by service",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 },
+      "id": 4,
+      "title": "Service Log Explorer  (structured JSON — filter by service & level)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Logs from Python services. Use the Service and Level variables above to filter. Each line shows the human-readable message extracted from the JSON payload.",
+      "gridPos": { "h": 22, "w": 24, "x": 0, "y": 10 },
+      "id": 5,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "expr": "{service=~\"$service\", level=~\"$level\"}",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "Service logs",
+      "type": "logs"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 32 },
+      "id": 6,
+      "title": "All Container Logs  (includes infrastructure — redis, caddy, prometheus, …)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Raw log stream from every container. Infrastructure services (redis, caddy, etc.) emit plain text so no level/service labels are available here.",
+      "gridPos": { "h": 18, "w": 24, "x": 0, "y": 33 },
+      "id": 7,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "expr": "{container=~\"$container\"}",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "All container logs",
+      "type": "logs"
+    }
+  ],
+  "schemaVersion": 39,
+  "tags": ["logs", "loki"],
+  "templating": {
+    "list": [
+      {
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "datasource": { "type": "loki", "uid": "nextbull-loki" },
+        "definition": "label_values(service)",
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "name": "service",
+        "label": "Service",
+        "query": "label_values(service)",
+        "refresh": 2,
+        "sort": 1,
+        "type": "query",
+        "allValue": ".*"
+      },
+      {
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "hide": 0,
+        "includeAll": true,
+        "multi": false,
+        "name": "level",
+        "label": "Level",
+        "options": [
+          { "selected": false, "text": "DEBUG",    "value": "DEBUG" },
+          { "selected": false, "text": "INFO",     "value": "INFO" },
+          { "selected": false, "text": "WARNING",  "value": "WARNING" },
+          { "selected": false, "text": "ERROR",    "value": "ERROR" },
+          { "selected": false, "text": "CRITICAL", "value": "CRITICAL" }
+        ],
+        "query": "DEBUG,INFO,WARNING,ERROR,CRITICAL",
+        "type": "custom",
+        "allValue": ".*"
+      },
+      {
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "datasource": { "type": "loki", "uid": "nextbull-loki" },
+        "definition": "label_values(container)",
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "name": "container",
+        "label": "Container",
+        "query": "label_values(container)",
+        "refresh": 2,
+        "sort": 1,
+        "type": "query",
+        "allValue": "nextbull_.*"
+      }
+    ]
+  },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Synthetic Bull — Logs",
+  "uid": "nextbull-logs",
+  "version": 1
+}

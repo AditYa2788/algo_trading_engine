@@ -65,7 +65,11 @@ into the production bundle.
 Observability:
 - **Prometheus** scrapes `redis_exporter`, `api_gateway`, `broadcaster`, and `pushgateway` (see `prometheus.yml`).
 - **Pushgateway** receives metrics from Matching Engine, Market Generator, and Portfolio Service (`PUSHGATEWAY_URL` in `backend/.env.prod`).
-- **Grafana** is provisioned from **`grafana/provisioning/`** and **`grafana/dashboards/`** (datasource UID `nextbull-prometheus`, folder **Synthetic Bull**). Use **`http://localhost/grafana/`** (or your public domain + `/grafana/` with TLS).
+- **Loki + Promtail** collect logs from every container via the Docker socket. All Python services emit structured JSON logs (`service`, `level`, `message` fields) so Loki can index them as stream labels.
+- **Grafana** is provisioned from **`grafana/provisioning/`** and **`grafana/dashboards/`**. Two dashboards auto-load:
+  - **Synthetic Bull — Overview** (metrics, UID `nextbull-prometheus`)
+  - **Synthetic Bull — Logs** (Loki, UID `nextbull-loki`) — filter by service, level, or container
+  Use **`http://localhost/grafana/`** (or your public domain + `/grafana/` with TLS).
 
 For production domain + SSL (Caddy), see [`Deployment.md`](Deployment.md).
 
@@ -157,8 +161,18 @@ docker-compose.yml       # One-command full-stack launch (Caddy :80 + Redis + ba
 Caddyfile                # Edge routes: /api, /auth, /ws, /grafana, SPA
 .dockerignore            # Excludes frontend .env*.local from Caddy image build context
 grafana/                 # Provisioning + dashboard JSON (auto-load on Grafana start)
+  provisioning/
+    datasources/         # prometheus.yaml + loki.yaml (auto-provisioned)
+    dashboards/          # default.yaml (folder provider)
+  dashboards/
+    synthetic-bull-overview.json   # Metrics dashboard
+    logs.json                      # Logs dashboard (Loki)
+loki/
+  loki-config.yaml       # TSDB storage, 31-day retention, single-process mode
+promtail/
+  promtail-config.yaml   # Docker socket discovery; JSON pipeline → service/level labels
 AGENTS.md                # AI agent context for this codebase
-Deployment.md            # Domain, TLS, env profiles, Grafana root URL notes
+Deployment.md            # Domain, TLS, env profiles, rolling updates, Grafana notes
 ```
 
 ---
@@ -167,9 +181,9 @@ Deployment.md            # Domain, TLS, env profiles, Grafana root URL notes
 
 | Document | Covers |
 |---|---|
-| [`backend/README.md`](backend/README.md) | Redis key design, matching engine internals, data flow traces, service startup order, edge cases, metrics |
+| [`backend/README.md`](backend/README.md) | Redis key design, matching engine internals, data flow traces, service startup order, edge cases, metrics, structured logging |
 | [`frontend/README.md`](frontend/README.md) | Zustand store architecture, WebSocket pipeline, candle aggregation, order race condition handling, env / production URLs, logger reference |
-| [`Deployment.md`](Deployment.md) | Compose env profiles, Caddy TLS, Grafana `GF_SERVER_ROOT_URL`, production WebSocket |
+| [`Deployment.md`](Deployment.md) | Compose env profiles, Caddy TLS, Grafana root URL, rolling live updates, Loki/Promtail notes |
 
 ---
 

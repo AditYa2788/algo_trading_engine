@@ -613,6 +613,36 @@ Metrics export:
 - Prometheus scrapes `redis_exporter`, the jobs above, and `pushgateway` (see repo root `prometheus.yml`).
 - Grafana dashboards are **file-provisioned** from `grafana/` (see root `Readme.md` and `Deployment.md`).
 
+### Structured JSON Logging
+
+All five services share a single log formatter defined in **`backend/log_config.py`** (stdlib only, no
+new dependencies). Each service calls `setup_logging("<service_name>")` once at module load, which
+replaces the root logger's handler with a JSON-emitting `StreamHandler`. Every log line is a single
+JSON object:
+
+```json
+{"timestamp": "2026-03-29T13:00:00", "level": "INFO", "service": "gateway", "logger": "root", "message": "Login: demo (...)"}
+```
+
+| Field | Description |
+|---|---|
+| `timestamp` | ISO-8601 local time of the log record |
+| `level` | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL` |
+| `service` | Fixed per-process label (`gateway`, `engine`, `generator`, `portfolio`, `broadcaster`) |
+| `logger` | Python logger name (usually `root`) |
+| `message` | Human-readable log text; exception tracebacks appended inline if present |
+
+Promtail (Docker socket discovery) reads these lines from container stdout, extracts `service` and
+`level` as **Loki stream labels**, and replaces the raw JSON blob with just the `message` field for
+clean display in Grafana. Non-JSON lines from infrastructure containers (Redis, Caddy) pass through
+with only a `container` label.
+
+The **Synthetic Bull — Logs** Grafana dashboard (`/grafana/d/nextbull-logs`) exposes:
+- Log rate by service (bar chart)
+- Error & Warning rate by service
+- Service Log Explorer — filterable by `$service` and `$level` template variables
+- All Container Logs — raw stream from every container including Redis, Caddy, Prometheus
+
 ---
 
 ## 7. Startup Order & Dependency Rules
@@ -701,3 +731,10 @@ once Redis and the engine are up; the portfolio service only needs live `TRADE` 
 
 *(FILLED notifications for order status are already implemented in the matching engine and
 broadcaster; no separate “fill notifications” milestone.)*
+
+### Phase 4 — Observability: structured logging + Loki (DONE)
+
+- Shared `log_config.py` JSON formatter (zero new dependencies).
+- All five services emit `{“timestamp”,”level”,”service”,”logger”,”message”}` JSON lines to stdout.
+- Promtail Docker-socket discovery promotes `service` and `level` to Loki stream labels.
+- Grafana **Synthetic Bull — Logs** dashboard: log rate, error rate, service explorer, all-container view.

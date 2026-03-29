@@ -10,8 +10,10 @@ import redis.asyncio as redis
 
 from prometheus_client import Counter, Gauge, CollectorRegistry, generate_latest, CONTENT_TYPE_LATEST
 from env_loader import load_backend_env
+from log_config import setup_logging
 
 load_backend_env()
+setup_logging("broadcaster")
 
 REDIS_HOST          = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT          = int(os.getenv('REDIS_PORT', '6379'))
@@ -20,7 +22,6 @@ BROADCASTER_PORT    = int(os.getenv('BROADCASTER_PORT', '8000'))
 REDIS_PUBSUB_CHANNEL = os.getenv('REDIS_PUBSUB_CHANNEL', 'market_updates')
 WS_HISTORY_LIMIT    = int(os.getenv('WS_HISTORY_LIMIT', '1000'))
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s | BROADCASTER | %(message)s")
 
 
 @asynccontextmanager

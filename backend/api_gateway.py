@@ -15,8 +15,10 @@ import redis.asyncio as redis
 
 from prometheus_client import Counter, Histogram, CollectorRegistry, generate_latest, CONTENT_TYPE_LATEST
 from env_loader import load_backend_env
+from log_config import setup_logging
 
 load_backend_env()
+setup_logging("gateway")
 
 REDIS_HOST     = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT     = int(os.getenv('REDIS_PORT', '6379'))
@@ -30,7 +32,6 @@ ACCESS_TTL_SEC   = 15 * 60       # 15 minutes
 REFRESH_TTL_SEC  = 7 * 24 * 3600 # 7 days
 STARTING_CAPITAL = 100_000.0
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s | GATEWAY | %(message)s")
 
 # Gateway metrics are exposed via /metrics (Prometheus scrapes this container).
 _REGISTRY = CollectorRegistry()

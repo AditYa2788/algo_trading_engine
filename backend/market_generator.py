@@ -11,8 +11,10 @@ from prometheus_client import Counter, CollectorRegistry
 
 from metrics_push import PushGatewayPusher
 from env_loader import load_backend_env
+from log_config import setup_logging
 
 load_backend_env()
+setup_logging("generator")
 
 REDIS_HOST           = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT           = int(os.getenv('REDIS_PORT', '6379'))
@@ -24,12 +26,6 @@ MARKET_SIGMA         = float(os.getenv('MARKET_SIGMA', '0.0015'))
 MARKET_TICK_S        = float(os.getenv('MARKET_TICK_S', '0.1'))
 METRICS_PUSH_INTERVAL_SEC = float(os.getenv('METRICS_PUSH_INTERVAL_SEC', '10'))
 
-# Configure standard logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S"
-)
 
 # Generator metrics are exported via Pushgateway.
 _REGISTRY = CollectorRegistry()

@@ -319,9 +319,38 @@ matching engine directly.
 | `POST` | `/auth/login` | — | `{"username", "password"}` | Validates credentials; returns `access_token`, `user_id`, `username`; sets refresh cookie; `HSETNX` portfolio hash if new |
 | `POST` | `/auth/refresh` | Cookie `refresh_token` | — | Issues a new access token (same `sub` / `username`) |
 | `GET` | `/auth/me` | Bearer | — | Returns `user_id`, `username`, and current `portfolio` from Redis hash `portfolio:{user_id}` |
-| `POST` | `/api/orders` | Bearer | `OrderRequest` JSON body | Sets `user_id` from JWT `sub`; holds cash for BUY LIMIT; RPUSHes to `incoming_orders`; persists to `order:{id}` + `user_orders:{uid}`; returns `order_id`, `timestamp` |
+| `POST` | `/api/orders` | Bearer | `OrderRequest` JSON body | Sets `user_id` from JWT `sub`; holds cash for BUY LIMIT (integer-unit Lua check); RPUSHes to `incoming_orders`; persists to `order:{id}` + `user_orders:{uid}`; returns `order_id`, `timestamp`. Insufficient cash → 400 with structured JSON body (see above) |
 | `GET` | `/api/orders` | Bearer | — | Returns last 100 orders for the authenticated user from Redis (`user_orders:{uid}` → `order:{id}`) |
 | `DELETE` | `/api/orders/{order_id}` | Bearer | — | RPUSHes `action=CANCEL` with `user_id` from JWT to `incoming_orders` |
+
+#### Cash Hold Lua Script
+
+Before RPUSHing a BUY LIMIT order, the gateway runs an atomic Lua script to check available cash and
+reserve the hold amount. To avoid floating-point drift caused by accumulated `HINCRBYFLOAT` operations,
+the comparison is done in **integer units of 1e-4 USD** (i.e. `math.floor(value * 10000 + 0.5)`)
+rather than as raw floats:
+
+```lua
+local function to_units(x) return math.floor(tonumber(x) * 10000 + 0.5) end
+if cash_units - held_units < cost_units then return 0 end
+redis.call('HINCRBYFLOAT', key, 'held', cost)
+```
+
+If the hold is rejected, the gateway returns **HTTP 400** with a structured JSON body so the
+frontend can show exact figures without a separate portfolio fetch:
+
+```json
+{
+  "message":       "Insufficient available cash for this order",
+  "cash":          95000.0,
+  "held":          5000.0,
+  "available":     90000.0,
+  "required_hold": 10000.0
+}
+```
+
+A `WARNING` log line (`HOLD rejected user=… cash=… held=… avail=… need=… price=… qty=…`) is also
+emitted for each rejection to aid debugging.
 
 #### Pydantic Validation (`OrderRequest`)
 
@@ -478,8 +507,9 @@ api_gateway.py
   3. JWT validated via Depends(get_current_user) → 401 if missing/invalid/expired
   4. Pydantic validates payload → 422 if invalid
   5. Assigns order_id (UUID4), timestamp, user_id from JWT sub
-  6. BUY LIMIT orders: atomic Lua script checks (cash - held >= cost), then
-     HINCRBYFLOAT portfolio:{user_id} held +cost → 400 if insufficient
+  6. BUY LIMIT orders: atomic Lua script (integer-unit comparison to avoid float drift)
+     checks cash_units - held_units >= cost_units, then HINCRBYFLOAT held +cost
+     → 400 with {message, cash, held, available, required_hold} JSON if insufficient
      SET order_hold:{order_id} {"user_id","amount"} EX 86400
   7. RPUSH incoming_orders  {"action":"PLACE","order_id":"...","user_id":"<from JWT>",...}
   8. Returns {"order_id":"...","timestamp":...}  to frontend

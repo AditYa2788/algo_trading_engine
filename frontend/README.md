@@ -25,10 +25,11 @@ aggregation pipeline, JWT authentication and portfolio sync, and the high-freque
    - 5.4 [App / TopBar](#54-app--topbar)
    - 5.5 [LoginPage](#55-loginpage)
    - 5.6 [PortfolioWidget](#56-portfoliowidget)
-6. [Order Lifecycle & Race Condition Handling](#6-order-lifecycle--race-condition-handling)
-7. [Logger Reference](#7-logger-reference)
-8. [Environment Variables](#8-environment-variables)
-9. [Running the Frontend](#9-running-the-frontend)
+6. [Order Sizing & Hold Alignment](#6-order-sizing--hold-alignment-srcservicesordersizingts)
+7. [Order Lifecycle & Race Condition Handling](#7-order-lifecycle--race-condition-handling)
+8. [Logger Reference](#8-logger-reference)
+9. [Environment Variables](#9-environment-variables)
+10. [Running the Frontend](#10-running-the-frontend)
 
 ---
 
@@ -66,7 +67,8 @@ frontend/src/
 ├── types/
 │   └── market.ts            # All WebSocket event interfaces
 ├── utils/
-│   ├── envEndpoints.ts      # API base + WS URL for dev vs Caddy production build
+│   ├── envEndpoints.ts      # API base + WS URL for dev vs Caddy production build; getDisplayTimeZone()
+│   ├── apiError.ts          # Extracts user-friendly messages from axios errors (incl. structured hold errors)
 │   └── logger.ts            # Namespaced coloured console loggers
 ├── theme.ts                 # Centralised colour/font tokens
 ├── App.tsx                  # Auth gate, root layout + WebSocket init
@@ -232,12 +234,12 @@ keeps it in sync with the backend.
 
 | Field | Type | Description |
 |---|---|---|
-| `cash` | `number` | Total account cash (after executed trades) |
+| `cash` | `number` | Total account cash (after executed trades). **Initialised to `0`** — not the starting capital — so the UI never displays a stale `$100,000` before Redis is read. |
 | `held` | `number` | Cash reserved for open BUY LIMIT orders |
 | `position` | `number` | Signed position size |
 | `avgCost` | `number` | Average entry price |
 | `realizedPnl` | `number` | Realised P&L |
-| `loaded` | `boolean` | True after a successful API seed or a `PORTFOLIO` WS update |
+| `loaded` | `boolean` | Flips to `true` after a successful `fetchInitial()` OR a `PORTFOLIO` WS update, OR when the initial fetch fails (balances then arrive via WebSocket). Until `true`, the widget shows `—` for all monetary values. |
 
 **Available cash** = `cash - held`. Displayed in `PortfolioWidget` as "Available". When `held > 0`,
 a separate "Reserved" row is shown in amber.
@@ -246,7 +248,7 @@ a separate "Reserved" row is shown in amber.
 
 | Action | Behaviour |
 |---|---|
-| `fetchInitial()` | `GET /auth/me` — seeds state from Redis-backed portfolio (Bearer from interceptor) |
+| `fetchInitial()` | `GET /auth/me` — seeds state from Redis-backed portfolio (Bearer from interceptor). On failure, sets `loaded = true` anyway; balances will arrive via `PORTFOLIO` WS event. |
 | `_sync(ev)` | Overwrites all numeric fields from a live `PortfolioEvent` |
 
 **Cross-store subscriptions** (module import time; `App.tsx` imports `./store/portfolioStore` so they
@@ -256,6 +258,7 @@ wire before first render):
   `useAuthStore.getState().userId`, calls `_sync(lastPortfolio)`. Ignores events for other users.
 - **`useAuthStore.subscribe`** on `accessToken`: whenever the token is truthy (login or token
   rotation), calls `fetchInitial()` so the widget reflects persisted Redis state.
+  On logout, all fields reset to `0` / `false`.
 
 ---
 
@@ -335,11 +338,24 @@ once on connect. Live trades arrive as `lastTrade` (single value, no history). S
 would previously lose all live trades. `allTradesRef` grows continuously, so interval switches
 always re-aggregate the complete session.
 
+**Effect 2 — trade timestamp**: Uses `lastTrade.ts` (server-side UTC epoch seconds published by the
+engine) when present, falling back to `Date.now() / 1000`. This prevents chart gaps when the
+server clock differs slightly from the browser clock.
+
 **`useCandleAggregator` hook** — takes `lastTrade` and `intervalSec`, maintains a single
-in-progress candle ref using wall-clock bucketing:
+in-progress candle. Buckets are computed on the server `ts` (fallback `Date.now()/1000`), then
+remapped via `utcSecondsToChartLocalDisplay()` so TradingView Lightweight Charts shows local-clock
+time labels rather than UTC:
+
 ```
-bucketTime = Math.floor(Date.now() / (intervalSec * 1000)) * intervalSec
+bucketUtc   = Math.floor(tsSec / intervalSec) * intervalSec
+bucketTime  = utcSecondsToChartLocalDisplay(bucketUtc)   // re-encodes as local wall-clock
 ```
+
+`utcSecondsToChartLocalDisplay` (in `src/utils/chartAggregation.ts`) re-encodes a real UTC epoch
+so the chart library prints the browser's local clock digits. Required because Lightweight Charts
+v5 treats `time` as UTC for its axis labels.
+
 Resets all state when `intervalSec` changes. Returns the current in-progress candle.
 
 ---
@@ -411,18 +427,43 @@ calls `authStore.login(username, password)`; on success the parent `App` re-rend
 
 ### 5.6 PortfolioWidget
 
-**Store subscriptions:** `cash`, `held`, `position`, `avgCost`, `realizedPnl` from `portfolioStore`;
+**Store subscriptions:** `loaded`, `cash`, `held`, `position`, `avgCost`, `realizedPnl` from `portfolioStore`;
 `lastTrade` from `marketStore` (mark price).
 
 Displays **Cash**, **Available** (`cash - held`), **Reserved** (only if `held > 0`, amber colour),
-**Position**, **Avg Cost**, **Realised P&L**, **Unrealised P&L** (mark-to-market from
-`lastTrade.price` vs `avgCost` and `position`), and **Total P&L** (realised + unrealised).
-Positive values use the bull (green) chart colour; negative values use the bear (red) colour. Shows a
-**Mark** price when `lastTrade` is available.
+**Position**, **Avg Cost**, **Realised P&L**, **Unrealised P&L** (mark-to-market), and **Total P&L**.
+
+**`loaded` guard**: All monetary values display `—` until `portfolioStore.loaded` is `true`.
+This prevents showing a stale `$0` between page load and the first `GET /auth/me` response.
+
+**Mark price guard**: `markPrice` is `lastTrade?.price` — `undefined` until the first live `TRADE`
+event arrives (not defaulted to `0`). Using `0` as mark would calculate a huge fake unrealised loss
+on any open position. When `markPrice` is absent:
+- **Unrealised P&L** and **Total P&L** show `—` (muted colour) instead of a misleading value.
+- The **Mark** price header badge is hidden.
+
+Positive P&L values use the bull (green) colour; negative use the bear (red) colour.
 
 ---
 
-## 6. Order Lifecycle & Race Condition Handling
+## 6. Order Sizing & Hold Alignment (`src/services/orderSizing.ts`)
+
+The gateway rounds hold cost as `round(price * qty, 4)` before comparing against `cash - held`.
+The frontend mirrors this exact rounding to avoid UI-shown quantities that the gateway would reject:
+
+| Helper | Purpose |
+|---|---|
+| `holdCostRounded(price, qty)` | `Math.round(price * qty * 10000) / 10000` — matches gateway hold formula |
+| `maxBuyQty(cash, held, price)` | Binary-search + guard loop to find the largest qty where `holdCostRounded ≤ available` |
+| `clampBuyLimitQty(cash, held, price, qty)` | Clamps a user-typed BUY LIMIT qty to the gateway-acceptable maximum; called in `OrderEntryForm` before submit |
+| `qtyFromPercent(...)` | Scales `maxBuyQty` / `maxSellQty` by a percentage preset (25/50/75/100%) with the same guard |
+
+**`apiError.ts`** — when the gateway returns a structured 400 body
+(`{message, cash, held, available, required_hold}`), the error formatter renders it as:
+`"Insufficient available cash for this order (available $90000.00, required hold $10000.0000)"`
+so the user sees exact figures in the order entry error bar.
+
+## 7. Order Lifecycle & Race Condition Handling
 
 ```
 User clicks Submit
@@ -462,7 +503,7 @@ Both scenarios result in the correct final state.
 
 ---
 
-## 7. Logger Reference
+## 8. Logger Reference
 
 All loggers are in `src/utils/logger.ts`. Debug logs are hidden unless `VITE_LOG_DEBUG=true` or
 `?debug` is in the URL. Info/warn/error always show.
@@ -487,7 +528,7 @@ All loggers are in `src/utils/logger.ts`. Debug logs are hidden unless `VITE_LOG
 
 ---
 
-## 8. Environment Variables
+## 9. Environment Variables
 
 Defined in profile files:
 - local/dev: `frontend/.env.local` (Vite dev only — **not** copied into the Caddy Docker image)
@@ -504,6 +545,7 @@ Runtime resolution is implemented in **`src/utils/envEndpoints.ts`** and used by
 | `VITE_SYMBOL` | `SYNTH` | Trading symbol sent in order payloads |
 | `VITE_TEST_MODE` | `false` | `true` disables WebSocket; uses fake ticker |
 | `VITE_LOG_DEBUG` | `false` | `true` enables debug-level logs in console |
+| `VITE_DISPLAY_TIMEZONE` | `Asia/Kolkata` (or empty) | IANA timezone for order/trade time labels in the UI (e.g. `America/New_York`). Empty or unset = browser local timezone. API timestamps remain UTC epoch; this only affects display. |
 
 ### Production (Docker + Caddy on port 80)
 
@@ -527,7 +569,7 @@ For domain + TLS and Grafana subpath notes, see [`../Deployment.md`](../Deployme
 
 ---
 
-## 9. Running the Frontend
+## 10. Running the Frontend
 
 **Local development**
 

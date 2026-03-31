@@ -175,6 +175,7 @@ def _handle_trade(r, payload):
     price  = payload.get('price', 0)
     volume = payload.get('volume', 0)
     if price <= 0 or volume <= 0:
+        logging.warning("Dropped TRADE event — invalid price/volume: %s", payload)
         return
 
     buyer_id  = payload.get('buyer_id', '')
@@ -230,8 +231,7 @@ def _handle_hold_release(r, payload, event_type):
         return
 
     pkey = f"portfolio:{user_id}"
-    r.hincrbyfloat(pkey, "held", -amount)
-    held_now = float(r.hget(pkey, "held") or "0")
+    held_now = float(r.hincrbyfloat(pkey, "held", -amount) or 0)
     if held_now < 0:
         r.hset(pkey, "held", "0")
 

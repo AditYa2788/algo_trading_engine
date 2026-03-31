@@ -160,7 +160,12 @@ async def websocket_endpoint(websocket: WebSocket):
     try:
         while True:
             # Keep the connection alive; we don't expect client → server messages.
-            await websocket.receive_text()
+            # 30-second timeout so abrupt disconnects are detected quickly instead
+            # of waiting for the OS TCP keepalive (default ~2 hrs on Linux).
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=30.0)
+            except asyncio.TimeoutError:
+                pass  # client still alive, just not sending — loop again
     except WebSocketDisconnect:
         pass
     finally:

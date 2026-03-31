@@ -46,6 +46,11 @@ GENERATOR_INCOMING_ORDERS_PUSH_FAILURES_TOTAL = Counter(
     "Failures while enqueueing synthetic orders into incoming_orders",
     registry=_REGISTRY,
 )
+GENERATOR_CANCELS_SENT_TOTAL = Counter(
+    "generator_cancels_sent_total",
+    "Cancel-and-requote messages sent by the generator to refresh stale quotes",
+    registry=_REGISTRY,
+)
 
 
 class SyntheticMarketGenerator:
@@ -64,6 +69,9 @@ class SyntheticMarketGenerator:
         except redis.ConnectionError:
             logging.error("CRITICAL: Could not connect to Redis. Is the server running?")
             exit(1)
+        # IDs of orders placed last tick; canceled at the start of the next tick
+        # so stale maker quotes never accumulate in the engine's order_map.
+        self._prev_order_ids = []
 
     def calculate_next_price(self, dt=1):
         # 1. Mean Reversion Logic: mu_t = theta * (S_bar - S_t)
@@ -98,7 +106,7 @@ class SyntheticMarketGenerator:
                 "price": bid_price,
                 "qty": bid_qty,
                 "timestamp": time.time(),
-                "status": "ACTIVE"
+                "status": "active"
             })
 
             ask_qty = random.randint(1, 100)
@@ -109,7 +117,7 @@ class SyntheticMarketGenerator:
                 "price": ask_price,
                 "qty": ask_qty,
                 "timestamp": time.time(),
-                "status": "ACTIVE"
+                "status": "active"
             })
         
         return orders
@@ -124,16 +132,30 @@ class SyntheticMarketGenerator:
         
         try:
             while True:
+                t0 = time.monotonic()
+
+                # Cancel previous tick's resting orders (cancel-and-requote).
+                # Prevents stale maker quotes from accumulating in the engine's
+                # order_map indefinitely as the GBM price drifts away from them.
+                if self._prev_order_ids:
+                    for oid in self._prev_order_ids:
+                        self.redis_client.rpush('incoming_orders', json.dumps({
+                            "action": "CANCEL",
+                            "order_id": oid,
+                        }))
+                        GENERATOR_CANCELS_SENT_TOTAL.inc()
+                    self._prev_order_ids = []
+
                 current_price = self.calculate_next_price(dt=1)
                 new_orders = self.generate_orders(current_price, num_orders=random.randint(2, 6))
-                
+
                 # 2. Push Orders to Redis Queue
                 for order in new_orders:
                     side = order.get("side", "UNKNOWN")
                     GENERATOR_ORDERS_GENERATED_TOTAL.labels(side).inc()
                     # Serialize the dictionary to a JSON string
                     order_json = json.dumps(order)
-                    
+
                     # Push to the right side of the 'incoming_orders' list
                     try:
                         self.redis_client.rpush('incoming_orders', order_json)
@@ -142,13 +164,19 @@ class SyntheticMarketGenerator:
                         GENERATOR_INCOMING_ORDERS_PUSH_FAILURES_TOTAL.inc()
                         logging.error("Failed to enqueue order: %s", e)
                         continue
-                    
+
                     if order['side'] == 'BUY':
                         logging.info(f"[BID PUSHED] -> {order['qty']} @ ${order['price']:.2f}")
                     else:
                         logging.warning(f"[ASK PUSHED] -> {order['qty']} @ ${order['price']:.2f}")
-                
-                time.sleep(MARKET_TICK_S)
+
+                # Remember this tick's order IDs so they can be canceled next tick.
+                self._prev_order_ids = [o['order_id'] for o in new_orders]
+
+                # Compensate for time spent generating + pushing so cadence stays
+                # as close to MARKET_TICK_S as possible regardless of Redis latency.
+                elapsed = time.monotonic() - t0
+                time.sleep(max(0.0, MARKET_TICK_S - elapsed))
                 pusher.maybe_push()
                 
         except KeyboardInterrupt:

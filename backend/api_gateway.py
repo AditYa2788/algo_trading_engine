@@ -5,6 +5,7 @@ import json
 import logging
 import hashlib
 import hmac
+from functools import lru_cache
 from typing import Optional
 
 import jwt
@@ -114,7 +115,11 @@ def _create_token(user_id: str, username: str, ttl: int) -> str:
         algorithm=JWT_ALGO,
     )
 
+@lru_cache(maxsize=256)
 def _decode_token(token: str) -> dict:
+    # Cache valid decoded payloads so repeated requests from the same active
+    # token skip the HMAC-SHA256 verification. Exceptions are never cached by
+    # lru_cache so invalid / expired tokens always re-verify.
     try:
         return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
     except jwt.ExpiredSignatureError:
@@ -353,7 +358,7 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
         "price":     order.price,
         "qty":       order.qty,
         "timestamp": timestamp,
-        "status":    "ACTIVE",
+        "status":    "active",
     }
 
     try:
@@ -424,11 +429,14 @@ async def cancel_order(order_id: str, user: dict = Depends(get_current_user)):
 async def get_orders(user: dict = Depends(get_current_user)):
     user_id = user["sub"]
     order_ids = await redis_client.lrange(f"user_orders:{user_id}", 0, 99)
-    orders = []
+    if not order_ids:
+        return {"orders": []}
+    # Pipeline all gets in one round-trip instead of one per order (N+1 problem).
+    pipe = redis_client.pipeline()
     for oid in order_ids:
-        raw = await redis_client.get(f"order:{oid}")
-        if raw:
-            orders.append(json.loads(raw))
+        pipe.get(f"order:{oid}")
+    results = await pipe.execute()
+    orders = [json.loads(raw) for raw in results if raw]
     return {"orders": orders}
 
 

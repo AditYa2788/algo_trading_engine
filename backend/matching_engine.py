@@ -22,6 +22,9 @@ TRADE_HISTORY_CAP    = int(os.getenv('TRADE_HISTORY_CAP', '2000'))
 ORDER_BOOK_DEPTH     = int(os.getenv('ORDER_BOOK_DEPTH', '10'))
 METRICS_PUSH_INTERVAL_SEC = float(os.getenv('METRICS_PUSH_INTERVAL_SEC', '10'))
 BLPOP_TIMEOUT_SEC = float(os.getenv('BLPOP_TIMEOUT_SEC', '1'))
+DEPTH_THROTTLE_S  = float(os.getenv('DEPTH_THROTTLE_S', '0.1'))  # max 10 depth broadcasts/sec
+ORDER_TTL_S       = float(os.getenv('ORDER_TTL_S', '60.0'))       # orders older than this are purged
+SWEEP_INTERVAL_S  = float(os.getenv('SWEEP_INTERVAL_S', '5.0'))   # how often to run the TTL sweep
 
 
 # Matching engine metrics are exported via Pushgateway (no HTTP server in this process).
@@ -71,6 +74,16 @@ ENGINE_ORDER_MAP_SIZE = Gauge(
     "Number of active orders tracked in memory by the engine",
     registry=_REGISTRY,
 )
+ENGINE_TTL_SWEEPS_TOTAL = Counter(
+    "engine_ttl_sweeps_total",
+    "Number of TTL sweep passes run by the matching engine",
+    registry=_REGISTRY,
+)
+ENGINE_TTL_PURGED_TOTAL = Counter(
+    "engine_ttl_purged_total",
+    "Orders removed by the TTL sweep",
+    registry=_REGISTRY,
+)
 ENGINE_BID_LEVELS = Gauge(
     "engine_bid_levels",
     "Number of bid price levels included in the latest DEPTH broadcast",
@@ -91,6 +104,7 @@ class OrderBook:
         # add / fill / cancel so broadcast_depth() never needs to scan order deques.
         self.bid_qty = {}  # price -> total resting bid qty
         self.ask_qty = {}  # price -> total resting ask qty
+        self._last_depth_ts = 0.0  # monotonic timestamp of the last depth broadcast
 
         self.redis = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
 
@@ -125,7 +139,7 @@ class OrderBook:
             self.place_order(message)
         elif action == "CANCEL":
             self.cancel_order(message.get("order_id"))
-            self.broadcast_depth() # Update depth chart after cancellation
+            self._maybe_broadcast_depth()
 
     def place_order(self, order):
         side = order.get("side")
@@ -140,8 +154,8 @@ class OrderBook:
         elif side == "SELL":
             self.match_sell(order, order_type)
             
-        # Broadcast the new state of the order book to the frontend
-        self.broadcast_depth()
+        # Broadcast the new state of the order book to the frontend (throttled)
+        self._maybe_broadcast_depth()
 
     def _publish_filled(self, order):
         """Publish a FILLED event with enough metadata for portfolio computation."""
@@ -398,6 +412,14 @@ class OrderBook:
         self.redis.ltrim('trade_history', 0, TRADE_HISTORY_CAP - 1)
         ENGINE_EXECUTE_TRADE_DURATION_SECONDS.observe(time.monotonic() - start)
 
+    def _maybe_broadcast_depth(self):
+        """Throttled wrapper — publishes at most 1 depth snapshot per DEPTH_THROTTLE_S seconds.
+        Prevents flooding the Pub/Sub channel and the frontend at 80-120 events/sec."""
+        now = time.monotonic()
+        if now - self._last_depth_ts >= DEPTH_THROTTLE_S:
+            self._last_depth_ts = now
+            self.broadcast_depth()
+
     def broadcast_depth(self):
         """O(k) depth snapshot using pre-computed level totals (k = ORDER_BOOK_DEPTH cap).
         bid_qty / ask_qty are kept accurate on every add, fill, and cancel so there is
@@ -421,6 +443,25 @@ class OrderBook:
         ENGINE_BID_LEVELS.set(len(bids_depth))
         ENGINE_ASK_LEVELS.set(len(asks_depth))
 
+    def _sweep_expired(self):
+        """Remove orders older than ORDER_TTL_S from order_map and mark them
+        canceled in the deques (lazy deletion). Safety net for any orders the
+        generator did not explicitly cancel (e.g. converted MARKET remainders)."""
+        now = time.time()
+        expired = [
+            oid for oid, o in list(self.order_map.items())
+            if now - o.get('timestamp', now) > ORDER_TTL_S
+        ]
+        if not expired:
+            ENGINE_TTL_SWEEPS_TOTAL.inc()
+            return
+        for oid in expired:
+            self.cancel_order(oid)
+        ENGINE_TTL_PURGED_TOTAL.inc(len(expired))
+        ENGINE_TTL_SWEEPS_TOTAL.inc()
+        logging.info("TTL sweep purged %d expired orders from order_map", len(expired))
+        self._maybe_broadcast_depth()
+
     def run(self):
         logging.info("Matching Engine running. Awaiting strictly prioritized orders...")
         pusher = PushGatewayPusher(
@@ -429,12 +470,19 @@ class OrderBook:
             interval_sec=METRICS_PUSH_INTERVAL_SEC,
         )
         blpop_timeout = max(1, int(BLPOP_TIMEOUT_SEC))
+        _last_sweep = 0.0
         try:
             while True:
                 result = self.redis.blpop("incoming_orders", timeout=blpop_timeout)
                 if result:
                     _, message_json = result
                     self.process_order(json.loads(message_json))
+
+                now = time.monotonic()
+                if now - _last_sweep >= SWEEP_INTERVAL_S:
+                    self._sweep_expired()
+                    _last_sweep = now
+
                 pusher.maybe_push()
         except KeyboardInterrupt:
             logging.info("Matching Engine stopped manually.")

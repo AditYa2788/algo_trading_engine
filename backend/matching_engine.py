@@ -84,11 +84,37 @@ ENGINE_ASK_LEVELS = Gauge(
 
 class OrderBook:
     def __init__(self):
-        self.bids = {}  
-        self.asks = {}  
-        self.order_map = {}  
-        
+        self.bids = {}
+        self.asks = {}
+        self.order_map = {}
+        # Running qty totals per price level, maintained incrementally on every
+        # add / fill / cancel so broadcast_depth() never needs to scan order deques.
+        self.bid_qty = {}  # price -> total resting bid qty
+        self.ask_qty = {}  # price -> total resting ask qty
+
         self.redis = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
+
+    def _add_qty(self, side, price, qty):
+        """Increment the running qty total when an order rests on the book."""
+        if side == 'BID':
+            self.bid_qty[price] = self.bid_qty.get(price, 0.0) + qty
+        else:
+            self.ask_qty[price] = self.ask_qty.get(price, 0.0) + qty
+
+    def _sub_qty(self, side, price, qty):
+        """Decrement the running qty total on a fill or cancel; drop the key when the level empties."""
+        if side == 'BID':
+            new = self.bid_qty.get(price, 0.0) - qty
+            if new <= 1e-9:
+                self.bid_qty.pop(price, None)
+            else:
+                self.bid_qty[price] = new
+        else:
+            new = self.ask_qty.get(price, 0.0) - qty
+            if new <= 1e-9:
+                self.ask_qty.pop(price, None)
+            else:
+                self.ask_qty[price] = new
 
     def process_order(self, message):
         """Routes the incoming message."""
@@ -136,7 +162,14 @@ class OrderBook:
     def cancel_order(self, order_id):
         """O(1) Lazy Deletion."""
         if order_id in self.order_map:
-            self.order_map[order_id]['status'] = "CANCELED"
+            order = self.order_map[order_id]
+            order['status'] = "CANCELED"
+            # Deduct the canceled order's remaining qty from the running level total
+            # immediately so broadcast_depth() reflects the cancellation right away.
+            price = order.get('price')
+            side = 'BID' if order.get('side') == 'BUY' else 'ASK'
+            if price is not None:
+                self._sub_qty(side, price, order.get('qty', 0.0))
             del self.order_map[order_id]
             ENGINE_CANCELLATIONS_TOTAL.inc()
             ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
@@ -206,6 +239,7 @@ class OrderBook:
 
                 remaining_qty -= trade_qty
                 oldest_ask['qty'] -= trade_qty
+                self._sub_qty('ASK', ask_price, trade_qty)
 
                 if oldest_ask['qty'] == 0:
                     completed_ask = ask_queue.popleft()
@@ -221,6 +255,7 @@ class OrderBook:
 
             if not ask_queue:
                 del self.asks[ask_price]
+                self.ask_qty.pop(ask_price, None)
 
         taker_filled = buy_order['qty'] - remaining_qty
         if taker_filled > 0:
@@ -237,7 +272,8 @@ class OrderBook:
             if buy_price not in self.bids:
                 self.bids[buy_price] = deque()
             self.bids[buy_price].append(buy_order)
-            
+            self._add_qty('BID', buy_price, remaining_qty)
+
             if order_type == "MARKET":
                 logging.info(f"Market Buy hit 5% slippage protection. Converted to LIMIT at ${buy_price:.2f}. Remaining {remaining_qty} resting.")
                 ENGINE_MARKET_REMAINDER_RESTING_TOTAL.labels(side=buy_order.get("side", "BUY")).inc()
@@ -303,6 +339,7 @@ class OrderBook:
 
                 remaining_qty -= trade_qty
                 oldest_bid['qty'] -= trade_qty
+                self._sub_qty('BID', bid_price, trade_qty)
 
                 if oldest_bid['qty'] == 0:
                     completed_bid = bid_queue.popleft()
@@ -318,6 +355,7 @@ class OrderBook:
 
             if not bid_queue:
                 del self.bids[bid_price]
+                self.bid_qty.pop(bid_price, None)
 
         taker_filled = sell_order['qty'] - remaining_qty
         if taker_filled > 0:
@@ -334,7 +372,8 @@ class OrderBook:
             if sell_price not in self.asks:
                 self.asks[sell_price] = deque()
             self.asks[sell_price].append(sell_order)
-            
+            self._add_qty('ASK', sell_price, remaining_qty)
+
             if order_type == "MARKET":
                 logging.info(f"Market Sell hit 5% slippage protection. Converted to LIMIT at ${sell_price:.2f}. Remaining {remaining_qty} resting.")
                 ENGINE_MARKET_REMAINDER_RESTING_TOTAL.labels(side=sell_order.get("side", "SELL")).inc()
@@ -360,18 +399,17 @@ class OrderBook:
         ENGINE_EXECUTE_TRADE_DURATION_SECONDS.observe(time.monotonic() - start)
 
     def broadcast_depth(self):
-        """FIX 3: Aggregates the top 10 levels and broadcasts them for the UI."""
-        bids_depth = []
-        for price in sorted(self.bids.keys(), reverse=True)[:ORDER_BOOK_DEPTH]:
-            total_qty = sum(order['qty'] for order in self.bids[price] if order.get('status') != "CANCELED")
-            if total_qty > 0:
-                bids_depth.append([price, total_qty])
-
-        asks_depth = []
-        for price in sorted(self.asks.keys())[:ORDER_BOOK_DEPTH]:
-            total_qty = sum(order['qty'] for order in self.asks[price] if order.get('status') != "CANCELED")
-            if total_qty > 0:
-                asks_depth.append([price, total_qty])
+        """O(k) depth snapshot using pre-computed level totals (k = ORDER_BOOK_DEPTH cap).
+        bid_qty / ask_qty are kept accurate on every add, fill, and cancel so there is
+        no need to scan the order deques here."""
+        bids_depth = [
+            [price, self.bid_qty[price]]
+            for price in sorted(self.bid_qty.keys(), reverse=True)[:ORDER_BOOK_DEPTH]
+        ]
+        asks_depth = [
+            [price, self.ask_qty[price]]
+            for price in sorted(self.ask_qty.keys())[:ORDER_BOOK_DEPTH]
+        ]
 
         depth_event = {
             "event": "DEPTH",

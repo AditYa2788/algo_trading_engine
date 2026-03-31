@@ -1,0 +1,43 @@
+services:
+  # Frontend HMR server for local development.
+  frontend:
+    image: oven/bun:1
+    container_name: nextbull_frontend_dev
+    working_dir: /app
+    command: sh -c "bun install --frozen-lockfile && bun dev --host 0.0.0.0 --port 5173"
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+    environment:
+      - VITE_API_URL=http://localhost:8080
+      - VITE_WS_URL=ws://localhost:8000/ws/market
+    networks:
+      - public_net
+    restart: unless-stopped
+
+  # Backend services run from bind mounts so code edits reload immediately.
+  engine:
+    command: watchfiles --filter python "python matching_engine.py" /app
+    volumes:
+      - ./backend:/app
+
+  generator:
+    command: watchfiles --filter python "python market_generator.py" /app
+    volumes:
+      - ./backend:/app
+
+  gateway:
+    command: uvicorn api_gateway:app --host 0.0.0.0 --port 8080 --reload --reload-dir /app
+    volumes:
+      - ./backend:/app
+
+  portfolio:
+    command: watchfiles --filter python "python portfolio_service.py" /app
+    volumes:
+      - ./backend:/app
+
+  broadcaster:
+    command: uvicorn websocket_server:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app
+    volumes:
+      - ./backend:/app

@@ -24,7 +24,7 @@ Built for the **NextBull × IIT Kharagpur Open Soft 2026** competition.
 │                   │                                         │
 │         WebSocket Broadcaster  (:8000)                      │
 │                   │                                         │
-│         React Trading Terminal (:5173)                      │
+│         React Trading Terminal (served via Caddy :80)       │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -73,46 +73,31 @@ Observability:
 
 For production domain + SSL (Caddy), see [`Deployment.md`](Deployment.md).
 
-### Manual (separate terminals)
+### Docker Dev (hot reload)
 
-Use local profiles:
-- Backend: `backend/.env.local` (auto-loaded by backend `env_loader.py`)
-- Frontend: `frontend/.env.local` (Vite dev)
+Use the dev override to run everything in Docker with code reload:
 
 ```bash
-# 1 — Redis
-redis-server
-
-# 2 — Matching Engine  (start before generator)
-python3 backend/matching_engine.py
-
-# 3 — Market Generator
-python3 backend/market_generator.py
-
-# 4 — WebSocket Broadcaster
-python3 backend/websocket_server.py
-
-# 5 — Portfolio Service
-python3 backend/portfolio_service.py
-
-# 6 — API Gateway
-python3 backend/api_gateway.py
-
-# 7 — Frontend
-cd frontend && bun dev
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
 
-Open `http://localhost:5173`.
+Development access:
+- Trading UI: **`http://localhost/`** (via Caddy on port 80)
+- Grafana: **`http://localhost/grafana/`**
 
-Optional local observability:
-- Prometheus: http://localhost:9090
-- Grafana: http://localhost:3000
+### Local workflow policy
 
-If you use `./start.sh`, it will start Pushgateway + Prometheus + Grafana for you (via Docker) and
-connect them to the correct in-network hostnames for this repo’s `prometheus.yml`.
+Local development and testing use Docker Compose only:
 
-> **Rule**: always start the engine before the generator so `BLPOP` is already waiting when
-> the first synthetic order hits the queue.
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+```
+
+Production-like local validation uses the base stack:
+
+```bash
+docker compose up --build
+```
 
 ### Resetting Redis (clean slate)
 

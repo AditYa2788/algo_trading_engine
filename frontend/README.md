@@ -571,16 +571,16 @@ For domain + TLS and Grafana subpath notes, see [`../Deployment.md`](../Deployme
 
 ## 10. Running the Frontend
 
-**Local development**
+**Local development (Docker Compose)**
+
+From the project root:
 
 ```bash
-cd frontend
-bun install          # install dependencies (first time only)
-bun dev              # dev server at http://localhost:5173
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
 
-Use **`frontend/.env.local`** with `VITE_API_URL` / `VITE_WS_URL` pointing at localhost gateway and
-broadcaster ports (see `.env.example`).
+Use `http://localhost/` as the primary app URL through Caddy.
+The dev override enables live backend reload and keeps local development Docker-first.
 
 **Full stack (Docker)**
 
@@ -591,5 +591,5 @@ From the project root, the UI is shipped **inside the Caddy image** (there is no
 docker compose up --build
 ```
 
-Open **`http://localhost/`** (not `:5173`). See the [root README](../Readme.md) for observability
+Open **`http://localhost/`**. See the [root README](../Readme.md) for observability
 and [`../Deployment.md`](../Deployment.md) for `BACKEND_ENV_FILE` / `FRONTEND_ENV` overrides.

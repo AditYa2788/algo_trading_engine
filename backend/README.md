@@ -369,8 +369,7 @@ If any rule fails, FastAPI returns `422 Unprocessable Entity` and nothing is wri
 #### CORS
 
 `CORSMiddleware` is configured with `allow_origins=["*"]` and `allow_credentials=True` so the
-frontend can send cookies to `/auth/refresh` while developing against the React dev server
-(`localhost:5173`) or a deployed origin.
+frontend can send cookies to `/auth/refresh` in local Docker and deployed environments.
 
 ---
 
@@ -705,19 +704,24 @@ Any code reading `trade_history` directly from Redis must account for this rever
 
 ## 9. How to Run
 
-Typical local development: open **six terminals** (or run some processes under a process manager).
+Use Docker Compose for both production-like runs and local development.
 
-| Terminal | Command |
-|---|---|
-| 1 | `redis-server` (or your OS equivalent) |
-| 2 | `python3 backend/matching_engine.py` |
-| 3 | `python3 backend/market_generator.py` |
-| 4 | `python3 backend/websocket_server.py` |
-| 5 | `python3 backend/portfolio_service.py` |
-| 6 | `python3 backend/api_gateway.py` |
+**Production-like local stack:**
 
-Ensure `backend/.env.local` exists (copy from `backend/.env.example`). Order of terminals 4–6 is flexible
-once Redis and the engine are up; the portfolio service only needs live `TRADE` traffic on Pub/Sub.
+```bash
+docker compose up --build
+```
+
+**Local development with hot reload (backend + frontend HMR):**
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+```
+
+In dev mode:
+- `gateway` and `broadcaster` run with `uvicorn --reload`
+- `engine`, `generator`, and `portfolio` restart on Python file changes via `watchfiles`
+- frontend runs as a `frontend` service with Vite HMR on `http://localhost/`
 
 ---
 

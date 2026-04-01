@@ -57,10 +57,8 @@ class SyntheticMarketGenerator:
     def __init__(self, symbol, initial_price=100.0, mu=0.0001, sigma=0.001):
         self.symbol = symbol
         self.S_t = initial_price
-        self.S_bar = initial_price  # Baseline price for mean reversion
-        # Mean-reversion strength; driven by MARKET_MU (third ctor arg) from env
-        self.theta = max(mu, 1e-9)
-        self.sigma = sigma
+        self.mu = mu        # Standard drift (general market trend, e.g., slightly bullish)
+        self.sigma = sigma  # Volatility
         
         try:
             self.redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
@@ -69,18 +67,34 @@ class SyntheticMarketGenerator:
         except redis.ConnectionError:
             logging.error("CRITICAL: Could not connect to Redis. Is the server running?")
             exit(1)
-        # IDs of orders placed last tick; canceled at the start of the next tick
-        # so stale maker quotes never accumulate in the engine's order_map.
-        self._prev_order_ids = []
+            
+        # Track resting orders to provide persistent liquidity
+        self.resting_orders = {}  # order_id -> {"price": float, "ts": float}
+        self.max_order_age = 15.0 # seconds before refreshing liquidity
+        self.max_price_distance = 0.02 # cancel if 2% away from current mid-price
+
+    def get_real_market_price(self):
+        """Fetch the actual last traded price from the exchange."""
+        try:
+            raw = self.redis_client.lindex('trade_history', 0)
+            if raw:
+                return float(json.loads(raw)['price'])
+        except Exception:
+            pass
+        return self.S_t  # Fallback to internal state if no trades exist yet
 
     def calculate_next_price(self, dt=1):
-        # 1. Mean Reversion Logic: mu_t = theta * (S_bar - S_t)
-        dynamic_mu = self.theta * (self.S_bar - self.S_t)
+        # 1. Anchor the simulation to the REAL market price
+        real_price = self.get_real_market_price()
         
+        # 2. Pure GBM: No artificial gravity towards 150. 
+        # The market accepts the current real_price as the new baseline.
         Z = np.random.standard_normal()
-        drift = (dynamic_mu - (self.sigma ** 2) / 2) * dt
+        drift = (self.mu - (self.sigma ** 2) / 2) * dt
         diffusion = self.sigma * np.sqrt(dt) * Z
-        self.S_t = self.S_t * np.exp(drift + diffusion)
+        
+        # 3. Calculate the next synthetic step
+        self.S_t = real_price * np.exp(drift + diffusion)
         return self.S_t
 
     def generate_orders(self, base_price, num_orders=3):
@@ -133,23 +147,32 @@ class SyntheticMarketGenerator:
         try:
             while True:
                 t0 = time.monotonic()
+                now = time.time()
 
-                # Cancel previous tick's resting orders (cancel-and-requote).
-                # Prevents stale maker quotes from accumulating in the engine's
-                # order_map indefinitely as the GBM price drifts away from them.
-                if self._prev_order_ids:
-                    for oid in self._prev_order_ids:
+                current_price = self.calculate_next_price(dt=1)
+
+                # Staggered Cancellation Logic: Clean up old or out-of-bounds orders
+                cancels_to_send = []
+                for oid, info in list(self.resting_orders.items()):
+                    age = now - info["ts"]
+                    distance = abs(info["price"] - current_price) / current_price
+                    
+                    # Cancel if older than max age OR drifted more than max distance from current price
+                    if age > self.max_order_age or distance > self.max_price_distance:
+                        cancels_to_send.append(oid)
+                        del self.resting_orders[oid]
+
+                if cancels_to_send:
+                    for oid in cancels_to_send:
                         self.redis_client.rpush('incoming_orders', json.dumps({
                             "action": "CANCEL",
                             "order_id": oid,
                         }))
                         GENERATOR_CANCELS_SENT_TOTAL.inc()
-                    self._prev_order_ids = []
 
-                current_price = self.calculate_next_price(dt=1)
                 new_orders = self.generate_orders(current_price, num_orders=random.randint(2, 6))
 
-                # 2. Push Orders to Redis Queue
+                # Push Orders to Redis Queue
                 for order in new_orders:
                     side = order.get("side", "UNKNOWN")
                     GENERATOR_ORDERS_GENERATED_TOTAL.labels(side).inc()
@@ -160,6 +183,12 @@ class SyntheticMarketGenerator:
                     try:
                         self.redis_client.rpush('incoming_orders', order_json)
                         GENERATOR_INCOMING_ORDERS_PUSHED_TOTAL.labels(side).inc()
+                        
+                        # Track the new resting order
+                        self.resting_orders[order['order_id']] = {
+                            "price": order['price'],
+                            "ts": order['timestamp']
+                        }
                     except Exception as e:
                         GENERATOR_INCOMING_ORDERS_PUSH_FAILURES_TOTAL.inc()
                         logging.error("Failed to enqueue order: %s", e)
@@ -169,9 +198,6 @@ class SyntheticMarketGenerator:
                         logging.info(f"[BID PUSHED] -> {order['qty']} @ ${order['price']:.2f}")
                     else:
                         logging.warning(f"[ASK PUSHED] -> {order['qty']} @ ${order['price']:.2f}")
-
-                # Remember this tick's order IDs so they can be canceled next tick.
-                self._prev_order_ids = [o['order_id'] for o in new_orders]
 
                 # Compensate for time spent generating + pushing so cadence stays
                 # as close to MARKET_TICK_S as possible regardless of Redis latency.

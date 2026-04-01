@@ -291,7 +291,7 @@ class OrderBook:
             self._add_qty('BID', buy_price, remaining_qty)
 
             if order_type == "MARKET":
-                logging.info(f"Market Buy hit 5% slippage protection. Converted to LIMIT at ${buy_price:.2f}. Remaining {remaining_qty} resting.")
+                logging.info(f"Market Buy hit slippage protection. Converted to LIMIT at ${buy_price:.2f}. Remaining {remaining_qty} resting.")
                 ENGINE_MARKET_REMAINDER_RESTING_TOTAL.labels(side=buy_order.get("side", "BUY")).inc()
 
     def match_sell(self, sell_order, order_type):
@@ -393,7 +393,7 @@ class OrderBook:
             self._add_qty('ASK', sell_price, remaining_qty)
 
             if order_type == "MARKET":
-                logging.info(f"Market Sell hit 5% slippage protection. Converted to LIMIT at ${sell_price:.2f}. Remaining {remaining_qty} resting.")
+                logging.info(f"Market Sell hit slippage protection. Converted to LIMIT at ${sell_price:.2f}. Remaining {remaining_qty} resting.")
                 ENGINE_MARKET_REMAINDER_RESTING_TOTAL.labels(side=sell_order.get("side", "SELL")).inc()
 
     def execute_trade(self, price, qty, buyer_id=None, seller_id=None):
@@ -417,17 +417,14 @@ class OrderBook:
         ENGINE_EXECUTE_TRADE_DURATION_SECONDS.observe(time.monotonic() - start)
 
     def _maybe_broadcast_depth(self):
-        """Throttled wrapper — publishes at most 1 depth snapshot per DEPTH_THROTTLE_S seconds.
-        Prevents flooding the Pub/Sub channel and the frontend at 80-120 events/sec."""
+        """Throttled wrapper — publishes at most 1 depth snapshot per DEPTH_THROTTLE_S seconds."""
         now = time.monotonic()
         if now - self._last_depth_ts >= DEPTH_THROTTLE_S:
             self._last_depth_ts = now
             self.broadcast_depth()
 
     def broadcast_depth(self):
-        """O(k) depth snapshot using pre-computed level totals (k = ORDER_BOOK_DEPTH cap).
-        bid_qty / ask_qty are kept accurate on every add, fill, and cancel so there is
-        no need to scan the order deques here."""
+        """O(k) depth snapshot using pre-computed level totals (k = ORDER_BOOK_DEPTH cap)."""
         bids_depth = [
             [price, self.bid_qty[price]]
             for price in sorted(self.bid_qty.keys(), reverse=True)[:ORDER_BOOK_DEPTH]
@@ -447,24 +444,66 @@ class OrderBook:
         ENGINE_BID_LEVELS.set(len(bids_depth))
         ENGINE_ASK_LEVELS.set(len(asks_depth))
 
-    def _sweep_expired(self):
-        """Remove orders older than ORDER_TTL_S from order_map and mark them
-        canceled in the deques (lazy deletion). Safety net for any orders the
-        generator did not explicitly cancel (e.g. converted MARKET remainders)."""
+    def _prune_book(self):
+        """
+        Unified Garbage Collection & TTL Sweep.
+        Runs periodically to clear out both manually canceled ghost orders
+        and orders that have exceeded their ORDER_TTL_S lifespan.
+        """
         now = time.time()
-        expired = [
-            oid for oid, o in list(self.order_map.items())
-            if now - o.get('timestamp', now) > ORDER_TTL_S
-        ]
-        if not expired:
-            ENGINE_TTL_SWEEPS_TOTAL.inc()
-            return
-        for oid in expired:
-            self.cancel_order(oid)
-        ENGINE_TTL_PURGED_TOTAL.inc(len(expired))
+        purged_ttl = 0
+        pruned_ghosts = 0
+
+        def clean_side(book, side_qty):
+            nonlocal purged_ttl, pruned_ghosts
+            empty_levels = []
+            
+            for price, dq in list(book.items()):
+                active_orders = []
+                for order in dq:
+                    oid = order.get('order_id')
+                    
+                    # Condition 1: Order was already canceled via API (Ghost order)
+                    is_canceled = order.get('status') == "CANCELED" or oid not in self.order_map
+                    
+                    # Condition 2: Order has timed out (TTL Expiration)
+                    is_expired = (now - order.get('timestamp', now)) > ORDER_TTL_S
+
+                    if is_canceled:
+                        pruned_ghosts += 1
+                    elif is_expired:
+                        purged_ttl += 1
+                        # Clean up the expired order state
+                        if oid in self.order_map:
+                            del self.order_map[oid]
+                        self.redis.publish(
+                            REDIS_PUBSUB_CHANNEL, 
+                            json.dumps({"event": "CANCELED", "order_id": oid})
+                        )
+                    else:
+                        active_orders.append(order)
+
+                if not active_orders:
+                    empty_levels.append(price)
+                else:
+                    book[price] = deque(active_orders)
+
+            # Clean up price levels that are now completely empty
+            for price in empty_levels:
+                del book[price]
+                side_qty.pop(price, None)
+
+        clean_side(self.bids, self.bid_qty)
+        clean_side(self.asks, self.ask_qty)
+        
+        ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
+        
+        if purged_ttl > 0 or pruned_ghosts > 0:
+            ENGINE_TTL_PURGED_TOTAL.inc(purged_ttl)
+            logging.info(f"Book Prune: Removed {purged_ttl} expired TTL orders and {pruned_ghosts} canceled ghost orders.")
+            self._maybe_broadcast_depth()
+
         ENGINE_TTL_SWEEPS_TOTAL.inc()
-        logging.info("TTL sweep purged %d expired orders from order_map", len(expired))
-        self._maybe_broadcast_depth()
 
     def run(self):
         logging.info("Matching Engine running. Awaiting strictly prioritized orders...")
@@ -484,7 +523,7 @@ class OrderBook:
 
                 now = time.monotonic()
                 if now - _last_sweep >= SWEEP_INTERVAL_S:
-                    self._sweep_expired()
+                    self._prune_book()
                     _last_sweep = now
 
                 pusher.maybe_push()

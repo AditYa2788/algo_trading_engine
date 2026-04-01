@@ -163,41 +163,38 @@ class SyntheticMarketGenerator:
                         del self.resting_orders[oid]
 
                 if cancels_to_send:
-                    for oid in cancels_to_send:
-                        self.redis_client.rpush('incoming_orders', json.dumps({
-                            "action": "CANCEL",
-                            "order_id": oid,
-                        }))
-                        GENERATOR_CANCELS_SENT_TOTAL.inc()
+                    cancel_jsons = [
+                        json.dumps({"action": "CANCEL", "order_id": oid})
+                        for oid in cancels_to_send
+                    ]
+                    self.redis_client.rpush('incoming_orders', *cancel_jsons)
+                    GENERATOR_CANCELS_SENT_TOTAL.inc(len(cancels_to_send))
 
                 new_orders = self.generate_orders(current_price, num_orders=random.randint(2, 6))
 
-                # Push Orders to Redis Queue
+                order_jsons = []
                 for order in new_orders:
                     side = order.get("side", "UNKNOWN")
                     GENERATOR_ORDERS_GENERATED_TOTAL.labels(side).inc()
-                    # Serialize the dictionary to a JSON string
-                    order_json = json.dumps(order)
+                    order_jsons.append(json.dumps(order))
 
-                    # Push to the right side of the 'incoming_orders' list
-                    try:
-                        self.redis_client.rpush('incoming_orders', order_json)
-                        GENERATOR_INCOMING_ORDERS_PUSHED_TOTAL.labels(side).inc()
-                        
-                        # Track the new resting order
-                        self.resting_orders[order['order_id']] = {
-                            "price": order['price'],
-                            "ts": order['timestamp']
-                        }
-                    except Exception as e:
-                        GENERATOR_INCOMING_ORDERS_PUSH_FAILURES_TOTAL.inc()
-                        logging.error("Failed to enqueue order: %s", e)
-                        continue
+                    self.resting_orders[order['order_id']] = {
+                        "price": order['price'],
+                        "ts": order['timestamp']
+                    }
 
-                    if order['side'] == 'BUY':
+                    if side == 'BUY':
                         logging.info(f"[BID PUSHED] -> {order['qty']} @ ${order['price']:.2f}")
                     else:
                         logging.warning(f"[ASK PUSHED] -> {order['qty']} @ ${order['price']:.2f}")
+
+                if order_jsons:
+                    try:
+                        self.redis_client.rpush('incoming_orders', *order_jsons)
+                        GENERATOR_INCOMING_ORDERS_PUSHED_TOTAL.labels('BATCH').inc(len(order_jsons))
+                    except Exception as e:
+                        GENERATOR_INCOMING_ORDERS_PUSH_FAILURES_TOTAL.inc()
+                        logging.error("Failed to enqueue batch of orders: %s", e)
 
                 # Compensate for time spent generating + pushing so cadence stays
                 # as close to MARKET_TICK_S as possible regardless of Redis latency.

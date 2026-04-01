@@ -26,6 +26,9 @@ DEPTH_THROTTLE_S  = float(os.getenv('DEPTH_THROTTLE_S', '0.1'))  # max 10 depth 
 ORDER_TTL_S       = float(os.getenv('ORDER_TTL_S', '60.0'))       # orders older than this are purged
 SWEEP_INTERVAL_S  = float(os.getenv('SWEEP_INTERVAL_S', '5.0'))   # how often to run the TTL sweep
 
+# Float qty uses IEEE754; treat near-zero remainder as empty so dust cannot block a price level.
+QTY_EPS = 1e-8
+
 
 # Matching engine metrics are exported via Pushgateway (no HTTP server in this process).
 _REGISTRY = CollectorRegistry()
@@ -225,13 +228,13 @@ class OrderBook:
             # For both Limit and protected Market orders, stop if the ask is too expensive
             if ask_price > buy_price:
                 break 
-            if remaining_qty <= 0:
+            if remaining_qty <= QTY_EPS:
                 break
 
             ask_queue = self.asks[ask_price]
             stp_skipped = []
 
-            while ask_queue and remaining_qty > 0:
+            while ask_queue and remaining_qty > QTY_EPS:
                 oldest_ask = ask_queue[0]
 
                 if oldest_ask.get('status') == "CANCELED":
@@ -257,7 +260,7 @@ class OrderBook:
                 oldest_ask['qty'] -= trade_qty
                 self._sub_qty('ASK', ask_price, trade_qty)
 
-                if oldest_ask['qty'] == 0:
+                if oldest_ask['qty'] <= QTY_EPS:
                     completed_ask = ask_queue.popleft()
                     ask_id = completed_ask.get('order_id')
                     if ask_id and ask_id in self.order_map:
@@ -275,7 +278,7 @@ class OrderBook:
 
         taker_filled = buy_order['qty'] - remaining_qty
         if taker_filled > 0:
-            if remaining_qty == 0:
+            if remaining_qty <= QTY_EPS:
                 self._publish_filled(buy_order)
                 buy_id = buy_order.get('order_id')
                 if buy_id and buy_id in self.order_map:
@@ -283,7 +286,7 @@ class OrderBook:
                     ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
 
         # Add to the book if there is remaining qty (applies to both LIMIT and protected MARKET)
-        if remaining_qty > 0:
+        if remaining_qty > QTY_EPS:
             buy_order['qty'] = remaining_qty
             if buy_price not in self.bids:
                 self.bids[buy_price] = deque()
@@ -327,13 +330,13 @@ class OrderBook:
             # For both Limit and protected Market orders, stop if the bid is too low
             if bid_price < sell_price:
                 break
-            if remaining_qty <= 0:
+            if remaining_qty <= QTY_EPS:
                 break
 
             bid_queue = self.bids[bid_price]
             stp_skipped = []
 
-            while bid_queue and remaining_qty > 0:
+            while bid_queue and remaining_qty > QTY_EPS:
                 oldest_bid = bid_queue[0]
 
                 if oldest_bid.get('status') == "CANCELED":
@@ -359,7 +362,7 @@ class OrderBook:
                 oldest_bid['qty'] -= trade_qty
                 self._sub_qty('BID', bid_price, trade_qty)
 
-                if oldest_bid['qty'] == 0:
+                if oldest_bid['qty'] <= QTY_EPS:
                     completed_bid = bid_queue.popleft()
                     bid_id = completed_bid.get('order_id')
                     if bid_id and bid_id in self.order_map:
@@ -377,7 +380,7 @@ class OrderBook:
 
         taker_filled = sell_order['qty'] - remaining_qty
         if taker_filled > 0:
-            if remaining_qty == 0:
+            if remaining_qty <= QTY_EPS:
                 self._publish_filled(sell_order)
                 sell_id = sell_order.get('order_id')
                 if sell_id and sell_id in self.order_map:
@@ -385,7 +388,7 @@ class OrderBook:
                     ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
 
         # Add to the book if there is remaining qty (applies to both LIMIT and protected MARKET)
-        if remaining_qty > 0:
+        if remaining_qty > QTY_EPS:
             sell_order['qty'] = remaining_qty
             if sell_price not in self.asks:
                 self.asks[sell_price] = deque()
@@ -410,10 +413,11 @@ class OrderBook:
         logging.info(f">>> TRADE EXECUTED: {qty} @ ${price} <<<")
 
         ENGINE_TRADES_EXECUTED_TOTAL.inc()
-        self.redis.publish(REDIS_PUBSUB_CHANNEL, json.dumps(trade_event))
-
-        self.redis.lpush('trade_history', json.dumps({"price": price, "volume": qty, "ts": ts}))
-        self.redis.ltrim('trade_history', 0, TRADE_HISTORY_CAP - 1)
+        pipe = self.redis.pipeline()
+        pipe.publish(REDIS_PUBSUB_CHANNEL, json.dumps(trade_event))
+        pipe.lpush('trade_history', json.dumps({"price": price, "volume": qty, "ts": ts}))
+        pipe.ltrim('trade_history', 0, TRADE_HISTORY_CAP - 1)
+        pipe.execute()
         ENGINE_EXECUTE_TRADE_DURATION_SECONDS.observe(time.monotonic() - start)
 
     def _maybe_broadcast_depth(self):

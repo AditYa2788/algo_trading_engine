@@ -99,17 +99,30 @@ def _get_portfolio(r, user_id):
     }
 
 
-def _save_portfolio(r, user_id, p):
-    r.hset(f"portfolio:{user_id}", mapping={
+def _save_and_publish_portfolio(r, user_id, p):
+    """Pipelined HSET + PUBLISH so Redis sees one round-trip per user update."""
+    pipe = r.pipeline()
+    pipe.hset(f"portfolio:{user_id}", mapping={
         "cash":         str(p["cash"].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
         "position":     str(p["position"].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
         "avg_cost":     str(p["avg_cost"].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
         "realized_pnl": str(p["realized_pnl"].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
         "held":         str(p["held"].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
     })
+    pipe.publish(REDIS_PUBSUB_CHANNEL, json.dumps({
+        "event":        "PORTFOLIO",
+        "user_id":      user_id,
+        "cash":         float(p["cash"].quantize(Decimal("0.01"))),
+        "position":     float(p["position"].quantize(Decimal("0.0001"))),
+        "avg_cost":     float(p["avg_cost"].quantize(Decimal("0.0001"))),
+        "realized_pnl": float(p["realized_pnl"].quantize(Decimal("0.01"))),
+        "held":         float(p["held"].quantize(Decimal("0.01"))),
+    }))
+    pipe.execute()
 
 
 def _publish_portfolio(r, user_id, p):
+    """Publish-only (e.g. after hold release updates hash via HINCRBY)."""
     r.publish(REDIS_PUBSUB_CHANNEL, json.dumps({
         "event":        "PORTFOLIO",
         "user_id":      user_id,
@@ -135,45 +148,66 @@ def _release_hold(r, order_id):
         return None
 
 
-def apply_buy(p, price, qty):
-    """User bought qty units at price."""
-    cost = price * qty
-    p["cash"] -= cost
+def apply_buy(p, price: Decimal, qty: Decimal):
+    """User buys qty units at price. Handles both long buys and short covers."""
     old_pos = p["position"]
     new_pos = old_pos + qty
-
+    
+    # Calculate how much of this buy is covering a short vs opening a long
+    short_cover_qty = min(qty, abs(min(Decimal("0"), old_pos)))
+    long_buy_qty = qty - short_cover_qty
+    
+    # Long buy: pay cost. 
+    # Short cover: return original margin (avg_cost) PLUS realized profit (avg_cost - price)
+    cover_return = short_cover_qty * ((p["avg_cost"] * 2) - price)
+    p["cash"] += cover_return - (long_buy_qty * price)
+    
+    # Update avg_cost and realized_pnl
     if old_pos >= Decimal("0"):
+        # purely adding to a long position
         old_value = p["avg_cost"] * old_pos
-        p["avg_cost"] = (old_value + cost) / new_pos if new_pos != Decimal("0") else Decimal("0")
+        added_value = long_buy_qty * price
+        p["avg_cost"] = (old_value + added_value) / new_pos if new_pos != Decimal("0") else Decimal("0")
     else:
-        cover_qty = min(qty, abs(old_pos))
-        p["realized_pnl"] += (p["avg_cost"] - price) * cover_qty
+        # covering a short position (partially or fully)
+        p["realized_pnl"] += (p["avg_cost"] - price) * short_cover_qty
         if new_pos > Decimal("0"):
+            # reversed from short to long
             p["avg_cost"] = price
         elif new_pos == Decimal("0"):
             p["avg_cost"] = Decimal("0")
-
+            
     p["position"] = new_pos
 
 
-def apply_sell(p, price, qty):
-    """User sold qty units at price."""
-    proceeds = price * qty
-    p["cash"] += proceeds
+def apply_sell(p, price: Decimal, qty: Decimal):
+    """User sells qty units at price. Handles both long sells and short sells."""
     old_pos = p["position"]
     new_pos = old_pos - qty
-
+    
+    # Calculate how much of this sell is closing a long position vs opening a short
+    long_sell_qty = min(qty, max(Decimal("0"), old_pos))
+    short_sell_qty = qty - long_sell_qty
+    
+    # Long sell: receive proceeds. 
+    # Short sell: lock up 100% margin (deduct from free cash). Proceeds are held in escrow.
+    p["cash"] += (long_sell_qty * price) - (short_sell_qty * price)
+    
+    # Update avg_cost and realized_pnl
     if old_pos <= Decimal("0"):
+        # purely adding to a short position
         old_value = abs(p["avg_cost"] * old_pos)
-        p["avg_cost"] = (old_value + proceeds) / abs(new_pos) if new_pos != Decimal("0") else Decimal("0")
+        added_value = short_sell_qty * price
+        p["avg_cost"] = (old_value + added_value) / abs(new_pos) if new_pos != Decimal("0") else Decimal("0")
     else:
-        close_qty = min(qty, old_pos)
-        p["realized_pnl"] += (price - p["avg_cost"]) * close_qty
+        # closing a long position (partially or fully)
+        p["realized_pnl"] += (price - p["avg_cost"]) * long_sell_qty
         if new_pos < Decimal("0"):
+            # reversed from long to short
             p["avg_cost"] = price
         elif new_pos == Decimal("0"):
             p["avg_cost"] = Decimal("0")
-
+            
     p["position"] = new_pos
 
 
@@ -190,16 +224,14 @@ def _handle_trade(r, payload):
     if buyer_id in KNOWN_USERS:
         p = _get_portfolio(r, buyer_id)
         apply_buy(p, price, volume)
-        _save_portfolio(r, buyer_id, p)
-        _publish_portfolio(r, buyer_id, p)
+        _save_and_publish_portfolio(r, buyer_id, p)
         PORTFOLIO_KNOWN_USER_PORTFOLIO_UPDATES_TOTAL.inc()
         logging.info(f"BUY  {float(volume)}@${float(price):.2f} → {buyer_id[:12]}… cash=${float(p['cash']):.2f} pos={float(p['position'])}")
 
     if seller_id in KNOWN_USERS:
         p = _get_portfolio(r, seller_id)
         apply_sell(p, price, volume)
-        _save_portfolio(r, seller_id, p)
-        _publish_portfolio(r, seller_id, p)
+        _save_and_publish_portfolio(r, seller_id, p)
         PORTFOLIO_KNOWN_USER_PORTFOLIO_UPDATES_TOTAL.inc()
         logging.info(f"SELL {float(volume)}@${float(price):.2f} → {seller_id[:12]}… cash=${float(p['cash']):.2f} pos={float(p['position'])}")
 

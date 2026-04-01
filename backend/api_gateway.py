@@ -401,14 +401,16 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
         "user_id":   user_id,
         "side":      order.side,
         "type":      order.type,
-        "price":     execution_price, # Store the actual capped price
+        "price":     execution_price,
         "qty":       order.qty,
         "timestamp": timestamp,
         "status":    "active",
     }
-    await redis_client.set(f"order:{order_id}", json.dumps(order_record), ex=86400)
-    await redis_client.lpush(f"user_orders:{user_id}", order_id)
-    await redis_client.ltrim(f"user_orders:{user_id}", 0, 99)
+    pipe = redis_client.pipeline()
+    pipe.set(f"order:{order_id}", json.dumps(order_record), ex=86400)
+    pipe.lpush(f"user_orders:{user_id}", order_id)
+    pipe.ltrim(f"user_orders:{user_id}", 0, 99)
+    await pipe.execute()
 
     GATEWAY_ORDER_PLACE_TOTAL.labels(side=side_label, type=type_label, result=result_label).inc()
     GATEWAY_ORDER_PLACE_LATENCY_SECONDS.observe(time.monotonic() - start)

@@ -26,6 +26,7 @@ import os
 import json
 import logging
 import redis
+from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 
 from prometheus_client import Counter, CollectorRegistry
 
@@ -40,7 +41,7 @@ REDIS_HOST           = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT           = int(os.getenv('REDIS_PORT', '6379'))
 REDIS_DB             = int(os.getenv('REDIS_DB', '0'))
 REDIS_PUBSUB_CHANNEL = os.getenv('REDIS_PUBSUB_CHANNEL', 'market_updates')
-STARTING_CAPITAL     = float(os.getenv('STARTING_CAPITAL', '100000'))
+STARTING_CAPITAL     = os.getenv('STARTING_CAPITAL', '100000')
 METRICS_PUSH_INTERVAL_SEC = float(os.getenv('METRICS_PUSH_INTERVAL_SEC', '10'))
 
 
@@ -79,27 +80,32 @@ KNOWN_USERS = {
     "a1b2c3d4-bot0-0003-0000-000000000003",
 }
 
+def to_decimal(val, default="0") -> Decimal:
+    try:
+        return Decimal(str(val))
+    except (InvalidOperation, TypeError, ValueError):
+        return Decimal(default)
 
 def _get_portfolio(r, user_id):
     raw = r.hgetall(f"portfolio:{user_id}")
     if not raw:
-        return {"cash": STARTING_CAPITAL, "position": 0.0, "avg_cost": 0.0, "realized_pnl": 0.0, "held": 0.0}
+        return {"cash": Decimal(STARTING_CAPITAL), "position": Decimal("0"), "avg_cost": Decimal("0"), "realized_pnl": Decimal("0"), "held": Decimal("0")}
     return {
-        "cash":         float(raw.get("cash", STARTING_CAPITAL)),
-        "position":     float(raw.get("position", 0)),
-        "avg_cost":     float(raw.get("avg_cost", 0)),
-        "realized_pnl": float(raw.get("realized_pnl", 0)),
-        "held":         float(raw.get("held", 0)),
+        "cash":         to_decimal(raw.get("cash"), STARTING_CAPITAL),
+        "position":     to_decimal(raw.get("position"), "0"),
+        "avg_cost":     to_decimal(raw.get("avg_cost"), "0"),
+        "realized_pnl": to_decimal(raw.get("realized_pnl"), "0"),
+        "held":         to_decimal(raw.get("held"), "0"),
     }
 
 
 def _save_portfolio(r, user_id, p):
     r.hset(f"portfolio:{user_id}", mapping={
-        "cash":         str(round(p["cash"], 4)),
-        "position":     str(round(p["position"], 4)),
-        "avg_cost":     str(round(p["avg_cost"], 4)),
-        "realized_pnl": str(round(p["realized_pnl"], 4)),
-        "held":         str(round(p["held"], 4)),
+        "cash":         str(p["cash"].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
+        "position":     str(p["position"].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
+        "avg_cost":     str(p["avg_cost"].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
+        "realized_pnl": str(p["realized_pnl"].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
+        "held":         str(p["held"].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
     })
 
 
@@ -107,11 +113,11 @@ def _publish_portfolio(r, user_id, p):
     r.publish(REDIS_PUBSUB_CHANNEL, json.dumps({
         "event":        "PORTFOLIO",
         "user_id":      user_id,
-        "cash":         round(p["cash"], 2),
-        "position":     round(p["position"], 4),
-        "avg_cost":     round(p["avg_cost"], 4),
-        "realized_pnl": round(p["realized_pnl"], 2),
-        "held":         round(p["held"], 2),
+        "cash":         float(p["cash"].quantize(Decimal("0.01"))),
+        "position":     float(p["position"].quantize(Decimal("0.0001"))),
+        "avg_cost":     float(p["avg_cost"].quantize(Decimal("0.0001"))),
+        "realized_pnl": float(p["realized_pnl"].quantize(Decimal("0.01"))),
+        "held":         float(p["held"].quantize(Decimal("0.01"))),
     }))
 
 
@@ -124,7 +130,7 @@ def _release_hold(r, order_id):
     r.delete(hold_key)
     try:
         data = json.loads(raw)
-        return data["user_id"], float(data["amount"])
+        return data["user_id"], to_decimal(data["amount"])
     except (json.JSONDecodeError, KeyError, TypeError, ValueError):
         return None
 
@@ -136,16 +142,16 @@ def apply_buy(p, price, qty):
     old_pos = p["position"]
     new_pos = old_pos + qty
 
-    if old_pos >= 0:
+    if old_pos >= Decimal("0"):
         old_value = p["avg_cost"] * old_pos
-        p["avg_cost"] = (old_value + cost) / new_pos if new_pos != 0 else 0.0
+        p["avg_cost"] = (old_value + cost) / new_pos if new_pos != Decimal("0") else Decimal("0")
     else:
         cover_qty = min(qty, abs(old_pos))
         p["realized_pnl"] += (p["avg_cost"] - price) * cover_qty
-        if new_pos > 0:
+        if new_pos > Decimal("0"):
             p["avg_cost"] = price
-        elif new_pos == 0:
-            p["avg_cost"] = 0.0
+        elif new_pos == Decimal("0"):
+            p["avg_cost"] = Decimal("0")
 
     p["position"] = new_pos
 
@@ -157,24 +163,24 @@ def apply_sell(p, price, qty):
     old_pos = p["position"]
     new_pos = old_pos - qty
 
-    if old_pos <= 0:
+    if old_pos <= Decimal("0"):
         old_value = abs(p["avg_cost"] * old_pos)
-        p["avg_cost"] = (old_value + proceeds) / abs(new_pos) if new_pos != 0 else 0.0
+        p["avg_cost"] = (old_value + proceeds) / abs(new_pos) if new_pos != Decimal("0") else Decimal("0")
     else:
         close_qty = min(qty, old_pos)
         p["realized_pnl"] += (price - p["avg_cost"]) * close_qty
-        if new_pos < 0:
+        if new_pos < Decimal("0"):
             p["avg_cost"] = price
-        elif new_pos == 0:
-            p["avg_cost"] = 0.0
+        elif new_pos == Decimal("0"):
+            p["avg_cost"] = Decimal("0")
 
     p["position"] = new_pos
 
 
 def _handle_trade(r, payload):
-    price  = payload.get('price', 0)
-    volume = payload.get('volume', 0)
-    if price <= 0 or volume <= 0:
+    price  = to_decimal(payload.get('price', 0))
+    volume = to_decimal(payload.get('volume', 0))
+    if price <= Decimal("0") or volume <= Decimal("0"):
         logging.warning("Dropped TRADE event — invalid price/volume: %s", payload)
         return
 
@@ -187,7 +193,7 @@ def _handle_trade(r, payload):
         _save_portfolio(r, buyer_id, p)
         _publish_portfolio(r, buyer_id, p)
         PORTFOLIO_KNOWN_USER_PORTFOLIO_UPDATES_TOTAL.inc()
-        logging.info(f"BUY  {volume}@${price:.2f} → {buyer_id[:12]}… cash=${p['cash']:.2f} pos={p['position']}")
+        logging.info(f"BUY  {float(volume)}@${float(price):.2f} → {buyer_id[:12]}… cash=${float(p['cash']):.2f} pos={float(p['position'])}")
 
     if seller_id in KNOWN_USERS:
         p = _get_portfolio(r, seller_id)
@@ -195,7 +201,7 @@ def _handle_trade(r, payload):
         _save_portfolio(r, seller_id, p)
         _publish_portfolio(r, seller_id, p)
         PORTFOLIO_KNOWN_USER_PORTFOLIO_UPDATES_TOTAL.inc()
-        logging.info(f"SELL {volume}@${price:.2f} → {seller_id[:12]}… cash=${p['cash']:.2f} pos={p['position']}")
+        logging.info(f"SELL {float(volume)}@${float(price):.2f} → {seller_id[:12]}… cash=${float(p['cash']):.2f} pos={float(p['position'])}")
 
 
 def _update_order_status(r, order_id, new_status):
@@ -231,14 +237,14 @@ def _handle_hold_release(r, payload, event_type):
         return
 
     pkey = f"portfolio:{user_id}"
-    held_now = float(r.hincrbyfloat(pkey, "held", -amount) or 0)
-    if held_now < 0:
+    held_now = to_decimal(r.hincrbyfloat(pkey, "held", float(-amount)) or 0)
+    if held_now < Decimal("0"):
         r.hset(pkey, "held", "0")
 
     p = _get_portfolio(r, user_id)
     _publish_portfolio(r, user_id, p)
     PORTFOLIO_HOLD_RELEASED_TOTAL.labels(event_type).inc()
-    logging.info(f"{event_type} hold release ${amount:.2f} for order {order_id[:12]}… → held=${p['held']:.2f}")
+    logging.info(f"{event_type} hold release ${float(amount):.2f} for order {order_id[:12]}… → held=${float(p['held']):.2f}")
 
 
 def run():

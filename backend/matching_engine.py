@@ -212,9 +212,11 @@ class OrderBook:
                         json.dumps({"event": "CANCELED", "order_id": oid}),
                     )
                 return
-            # Slippage Protection: 5% worse than best ask
+            # Slippage Protection: Use gateway's submitted cap, or fallback to 5% worse than best ask
             best_ask = available_ask_prices[0]
-            buy_price = round(best_ask * 1.05, 2)
+            buy_price = buy_order.get('price')
+            if not buy_price:
+                buy_price = round(best_ask * 1.05, 2)
             buy_order['price'] = buy_price
         else:
             buy_price = buy_order['price']
@@ -312,9 +314,11 @@ class OrderBook:
                         json.dumps({"event": "CANCELED", "order_id": oid}),
                     )
                 return
-            # Slippage Protection: 5% worse than best bid
+            # Slippage Protection: Use gateway's submitted cap, or fallback to 5% worse than best bid
             best_bid = available_bid_prices[0]
-            sell_price = round(best_bid * 0.95, 2)
+            sell_price = sell_order.get('price')
+            if not sell_price:
+                sell_price = round(best_bid * 0.95, 2)
             sell_order['price'] = sell_price
         else:
             sell_price = sell_order['price']

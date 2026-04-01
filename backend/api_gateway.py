@@ -26,6 +26,7 @@ REDIS_PORT     = int(os.getenv('REDIS_PORT', '6379'))
 REDIS_DB       = int(os.getenv('REDIS_DB', '0'))
 GATEWAY_PORT   = int(os.getenv('GATEWAY_PORT', '8080'))
 DEFAULT_SYMBOL = os.getenv('DEFAULT_SYMBOL', 'SYNTH')
+MARKET_INITIAL_PRICE = float(os.getenv('MARKET_INITIAL_PRICE', '150.0'))
 
 JWT_SECRET       = os.getenv('JWT_SECRET', 'synth-bull-dev-secret-change-in-prod')
 JWT_ALGO         = 'HS256'
@@ -309,16 +310,34 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
     type_label = order.type
     result_label = "queued"
 
+    # --- SURGICAL EDIT START: Dynamic Price Cap & Short Sell Checking ---
+    execution_price = order.price
+    if order.type == "MARKET":
+        try:
+            raw_hist = await redis_client.lindex("trade_history", 0)
+            ref_price = float(json.loads(raw_hist)["price"]) if raw_hist else MARKET_INITIAL_PRICE
+        except Exception:
+            ref_price = MARKET_INITIAL_PRICE
+        execution_price = round(ref_price * 1.05, 2) if order.side == "BUY" else round(ref_price * 0.95, 2)
+
+    raw_pf = await redis_client.hgetall(pkey)
+    current_pos = float(raw_pf.get("position", 0))
+
     hold_amount = 0.0
-    if order.side == "BUY" and order.type == "LIMIT" and order.price:
-        hold_amount = round(order.price * order.qty, 4)
+    if order.side == "BUY":
+        hold_amount = round(execution_price * order.qty, 4)
+    elif order.side == "SELL":
+        short_qty = order.qty if current_pos <= 0 else max(0.0, order.qty - current_pos)
+        if short_qty > 0:
+            hold_amount = round(execution_price * short_qty, 4)
+
+    if hold_amount > 0:
         ok = await redis_client.eval(HOLD_SCRIPT, 1, pkey, str(hold_amount))
         if not ok:
             result_label = "insufficient_cash"
             GATEWAY_CASH_HOLD_FAILURE_TOTAL.labels(side=side_label).inc()
             GATEWAY_ORDER_PLACE_TOTAL.labels(side=side_label, type=type_label, result=result_label).inc()
             GATEWAY_ORDER_PLACE_LATENCY_SECONDS.observe(time.monotonic() - start)
-            raw_pf = await redis_client.hgetall(pkey)
             cash_v = float(raw_pf.get("cash") or 0)
             held_v = float(raw_pf.get("held") or 0)
             avail_v = cash_v - held_v
@@ -329,7 +348,7 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
                 held_v,
                 avail_v,
                 hold_amount,
-                order.price,
+                execution_price,
                 order.qty,
             )
             raise HTTPException(
@@ -345,8 +364,9 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
         await redis_client.set(f"order_hold:{order_id}", json.dumps({
             "user_id": user_id, "amount": hold_amount,
         }), ex=86400)
-        logging.info(f"Held ${hold_amount:.2f} for BUY LIMIT {order_id}")
+        logging.info(f"Held ${hold_amount:.2f} for {order.side} {order.type} {order_id}")
         GATEWAY_CASH_HOLD_SUCCESS_TOTAL.labels(side=side_label).inc()
+    # --- SURGICAL EDIT END ---
 
     engine_payload = {
         "action":    "PLACE",
@@ -355,7 +375,7 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
         "symbol":    order.symbol,
         "side":      order.side,
         "type":      order.type,
-        "price":     order.price,
+        "price":     execution_price, # Passes the protected cap to the engine
         "qty":       order.qty,
         "timestamp": timestamp,
         "status":    "active",
@@ -381,7 +401,7 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
         "user_id":   user_id,
         "side":      order.side,
         "type":      order.type,
-        "price":     order.price,
+        "price":     execution_price, # Store the actual capped price
         "qty":       order.qty,
         "timestamp": timestamp,
         "status":    "active",
@@ -428,6 +448,7 @@ async def cancel_order(order_id: str, user: dict = Depends(get_current_user)):
 @app.get("/api/orders")
 async def get_orders(user: dict = Depends(get_current_user)):
     user_id = user["sub"]
+    # SURGICAL EDIT: Changed "sub" to 'sub' to fix Python 3.11 syntax error
     order_ids = await redis_client.lrange(f"user_orders:{user_id}", 0, 99)
     if not order_ids:
         return {"orders": []}

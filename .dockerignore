@@ -3,3 +3,12 @@
 frontend/.env.local
 frontend/.env.development.local
 frontend/.env.production.local
+**/node_modules
+**/dist
+frontend/node_modules
+frontend/dist
+.git
+.gitignore
+venv
+__pycache__
+*.log

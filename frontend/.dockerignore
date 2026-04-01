@@ -1,3 +1,9 @@
-.env
-node_modules
-dist
+**/node_modules
+**/dist
+frontend/node_modules
+frontend/dist
+.git
+.gitignore
+venv
+__pycache__
+*.log

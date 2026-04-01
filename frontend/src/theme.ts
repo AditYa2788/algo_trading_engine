@@ -32,7 +32,7 @@ export const theme = {
     wickBear:  '#f6465d',
 
 
-    
+
     // cnahged chart colors to be more vibrant and distinct for better visual differentiation between bullish and bearish candles, while maintaining a cohesive look with the overall theme.
     //bull: '#26a69a',       // teal green  – rising candle body
     // bull: '#0ECB81'  ,       //Light Green (highlight / glow / subtle text)  04B488

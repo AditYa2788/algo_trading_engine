@@ -149,7 +149,15 @@ def _release_hold(r, order_id):
 
 
 def apply_buy(p, price: Decimal, qty: Decimal):
-    """User buys qty units at price. Handles both long buys and short covers."""
+    """User buys qty units at price. Handles both long buys and short covers.
+
+    Short-side cash convention (must stay in sync with apply_sell):
+    Opening a short debits cash by the full notional per share (sale proceeds are not
+    credited to cash—only margin is modeled). Closing a short therefore returns that
+    margin plus P&L: per covered share, cash delta is (avg_cost - price) + avg_cost,
+    i.e. short_cover_qty * (2 * avg_cost - price). Algebraically equivalent to
+    releasing posted margin and settling the short at avg_cost vs cover price.
+    """
     old_pos = p["position"]
     new_pos = old_pos + qty
     
@@ -157,9 +165,10 @@ def apply_buy(p, price: Decimal, qty: Decimal):
     short_cover_qty = min(qty, abs(min(Decimal("0"), old_pos)))
     long_buy_qty = qty - short_cover_qty
     
-    # Long buy: pay cost. 
-    # Short cover: return original margin (avg_cost) PLUS realized profit (avg_cost - price)
-    cover_return = short_cover_qty * ((p["avg_cost"] * 2) - price)
+    # Short cover: margin return (per share avg_cost) + cash P&L (avg_cost - price) per share.
+    # Long leg: pay long_buy_qty * price.
+    avg = p["avg_cost"]
+    cover_return = short_cover_qty * (avg - price) + short_cover_qty * avg
     p["cash"] += cover_return - (long_buy_qty * price)
     
     # Update avg_cost and realized_pnl
@@ -170,7 +179,7 @@ def apply_buy(p, price: Decimal, qty: Decimal):
         p["avg_cost"] = (old_value + added_value) / new_pos if new_pos != Decimal("0") else Decimal("0")
     else:
         # covering a short position (partially or fully)
-        p["realized_pnl"] += (p["avg_cost"] - price) * short_cover_qty
+        p["realized_pnl"] += (avg - price) * short_cover_qty
         if new_pos > Decimal("0"):
             # reversed from short to long
             p["avg_cost"] = price
@@ -181,7 +190,11 @@ def apply_buy(p, price: Decimal, qty: Decimal):
 
 
 def apply_sell(p, price: Decimal, qty: Decimal):
-    """User sells qty units at price. Handles both long sells and short sells."""
+    """User sells qty units at price. Handles both long sells and short sells.
+
+    Long: proceeds increase cash. Short: only 100% notional margin is debited from cash
+    (no +proceeds); see apply_buy docstring—covers must return 2*avg - price per share.
+    """
     old_pos = p["position"]
     new_pos = old_pos - qty
     
@@ -189,8 +202,7 @@ def apply_sell(p, price: Decimal, qty: Decimal):
     long_sell_qty = min(qty, max(Decimal("0"), old_pos))
     short_sell_qty = qty - long_sell_qty
     
-    # Long sell: receive proceeds. 
-    # Short sell: lock up 100% margin (deduct from free cash). Proceeds are held in escrow.
+    # Long sell: receive proceeds. Short sell: debit full notional as margin (no sale credit).
     p["cash"] += (long_sell_qty * price) - (short_sell_qty * price)
     
     # Update avg_cost and realized_pnl

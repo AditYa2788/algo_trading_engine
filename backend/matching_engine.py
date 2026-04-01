@@ -5,6 +5,7 @@ import time
 import redis
 import heapq
 from collections import deque
+from decimal import Decimal, ROUND_HALF_UP
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
@@ -27,8 +28,35 @@ DEPTH_THROTTLE_S  = float(os.getenv('DEPTH_THROTTLE_S', '0.1'))  # max 10 depth 
 ORDER_TTL_S       = float(os.getenv('ORDER_TTL_S', '60.0'))       # orders older than this are purged
 SWEEP_INTERVAL_S  = float(os.getenv('SWEEP_INTERVAL_S', '5.0'))   # how often to run the TTL sweep
 
-# Float qty uses IEEE754; treat near-zero remainder as empty so dust cannot block a price level.
-QTY_EPS = 1e-8
+# Decimal matching: epsilon for "no remainder", plus fixed precision so fills sum to order qty and
+# portfolio_service (Decimal(str(volume))) stays consistent with published TRADE events.
+QTY_EPS_DEC = Decimal("1e-8")
+QTY_QUANT = Decimal("1e-8")
+PRICE_QUANT = Decimal("0.01")
+
+
+def _dec_qty(x) -> Decimal:
+    if x is None:
+        return Decimal("0")
+    return Decimal(str(x)).quantize(QTY_QUANT, rounding=ROUND_HALF_UP)
+
+
+def _float_qty(d: Decimal) -> float:
+    return float(d)
+
+
+def _dec_price(x) -> Decimal:
+    if x is None:
+        return Decimal("0")
+    return Decimal(str(x)).quantize(PRICE_QUANT, rounding=ROUND_HALF_UP)
+
+
+def _float_price(d: Decimal) -> float:
+    return float(d)
+
+
+def _qty_done(d: Decimal) -> bool:
+    return d <= QTY_EPS_DEC
 
 
 # Matching engine metrics are exported via Pushgateway (no HTTP server in this process).
@@ -158,6 +186,10 @@ class OrderBook:
         self.order_map[order_id] = order
         ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
         
+        order["qty"] = _float_qty(_dec_qty(order.get("qty", 0)))
+        if order.get("price") is not None:
+            order["price"] = _float_price(_dec_price(order["price"]))
+
         if side == "BUY":
             self.match_buy(order, order_type)
         elif side == "SELL":
@@ -192,7 +224,7 @@ class OrderBook:
             price = order.get('price')
             side = 'BID' if order.get('side') == 'BUY' else 'ASK'
             if price is not None:
-                self._sub_qty(side, price, order.get('qty', 0.0))
+                self._sub_qty(side, price, _float_qty(_dec_qty(order.get("qty", 0))))
             del self.order_map[order_id]
             ENGINE_CANCELLATIONS_TOTAL.inc()
             ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
@@ -226,21 +258,25 @@ class OrderBook:
             buy_price = buy_order.get('price')
             if not buy_price:
                 buy_price = round(best_ask * 1.05, 2)
-            buy_order['price'] = buy_price
+            buy_order['price'] = _float_price(_dec_price(buy_price))
+            buy_price = buy_order['price']
         else:
             buy_price = buy_order['price']
+
+        orig_qty = _dec_qty(buy_order['qty'])
+        remaining_qty = orig_qty
 
         for ask_price in available_ask_prices:
             # For both Limit and protected Market orders, stop if the ask is too expensive
             if ask_price > buy_price:
-                break 
-            if remaining_qty <= QTY_EPS:
+                break
+            if _qty_done(remaining_qty):
                 break
 
             ask_queue = self.asks[ask_price]
             stp_skipped = []
 
-            while ask_queue and remaining_qty > QTY_EPS:
+            while ask_queue and not _qty_done(remaining_qty):
                 oldest_ask = ask_queue[0]
 
                 if oldest_ask.get('status') == "CANCELED":
@@ -254,19 +290,28 @@ class OrderBook:
                     logging.info(f"STP: skipped self-trade ask {stp_skipped[-1].get('order_id')}")
                     continue
 
-                trade_qty = min(remaining_qty, oldest_ask['qty'])
+                maker_qty = _dec_qty(oldest_ask['qty'])
+                if _qty_done(maker_qty):
+                    ask_queue.popleft()
+                    continue
 
+                trade_qty = min(remaining_qty, maker_qty)
+                if _qty_done(trade_qty):
+                    break
+
+                trade_f = _float_qty(trade_qty)
                 self.execute_trade(
-                    ask_price, trade_qty,
+                    ask_price, trade_f,
                     buyer_id=buy_order.get('user_id'),
                     seller_id=oldest_ask.get('user_id'),
                 )
 
                 remaining_qty -= trade_qty
-                oldest_ask['qty'] -= trade_qty
-                self._sub_qty('ASK', ask_price, trade_qty)
+                new_maker = maker_qty - trade_qty
+                oldest_ask['qty'] = _float_qty(new_maker)
+                self._sub_qty('ASK', ask_price, trade_f)
 
-                if oldest_ask['qty'] <= QTY_EPS:
+                if _qty_done(new_maker):
                     completed_ask = ask_queue.popleft()
                     ask_id = completed_ask.get('order_id')
                     if ask_id and ask_id in self.order_map:
@@ -274,7 +319,9 @@ class OrderBook:
                         ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
                     self._publish_filled(completed_ask)
 
-            # Restore skipped orders at front of queue preserving time priority
+            # Restore skipped makers at the front in original FIFO order. stp_skipped lists
+            # popleft order (oldest first); appendleft prepends each before the current front,
+            # so we must iterate newest-first (reversed) so the oldest skipped ends up leftmost.
             for o in reversed(stp_skipped):
                 ask_queue.appendleft(o)
 
@@ -282,9 +329,9 @@ class OrderBook:
                 del self.asks[ask_price]
                 self.ask_qty.pop(ask_price, None)
 
-        taker_filled = buy_order['qty'] - remaining_qty
-        if taker_filled > 0:
-            if remaining_qty <= QTY_EPS:
+        taker_filled = orig_qty - remaining_qty
+        if taker_filled > QTY_EPS_DEC:
+            if _qty_done(remaining_qty):
                 self._publish_filled(buy_order)
                 buy_id = buy_order.get('order_id')
                 if buy_id and buy_id in self.order_map:
@@ -292,19 +339,18 @@ class OrderBook:
                     ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
 
         # Add to the book if there is remaining qty (applies to both LIMIT and protected MARKET)
-        if remaining_qty > QTY_EPS:
-            buy_order['qty'] = remaining_qty
+        if not _qty_done(remaining_qty):
+            buy_order['qty'] = _float_qty(remaining_qty)
             if buy_price not in self.bids:
                 self.bids[buy_price] = deque()
             self.bids[buy_price].append(buy_order)
-            self._add_qty('BID', buy_price, remaining_qty)
+            self._add_qty('BID', buy_price, _float_qty(remaining_qty))
 
             if order_type == "MARKET":
-                logging.info(f"Market Buy hit slippage protection. Converted to LIMIT at ${buy_price:.2f}. Remaining {remaining_qty} resting.")
+                logging.info(f"Market Buy hit slippage protection. Converted to LIMIT at ${buy_price:.2f}. Remaining {_float_qty(remaining_qty)} resting.")
                 ENGINE_MARKET_REMAINDER_RESTING_TOTAL.labels(side=buy_order.get("side", "BUY")).inc()
 
     def match_sell(self, sell_order, order_type):
-        remaining_qty = sell_order['qty']
         available_bid_prices = sorted(self.bids.keys(), reverse=True)
 
         if order_type == "MARKET":
@@ -328,21 +374,25 @@ class OrderBook:
             sell_price = sell_order.get('price')
             if not sell_price:
                 sell_price = round(best_bid * 0.95, 2)
-            sell_order['price'] = sell_price
+            sell_order['price'] = _float_price(_dec_price(sell_price))
+            sell_price = sell_order['price']
         else:
             sell_price = sell_order['price']
+
+        orig_qty = _dec_qty(sell_order['qty'])
+        remaining_qty = orig_qty
 
         for bid_price in available_bid_prices:
             # For both Limit and protected Market orders, stop if the bid is too low
             if bid_price < sell_price:
                 break
-            if remaining_qty <= QTY_EPS:
+            if _qty_done(remaining_qty):
                 break
 
             bid_queue = self.bids[bid_price]
             stp_skipped = []
 
-            while bid_queue and remaining_qty > QTY_EPS:
+            while bid_queue and not _qty_done(remaining_qty):
                 oldest_bid = bid_queue[0]
 
                 if oldest_bid.get('status') == "CANCELED":
@@ -356,19 +406,28 @@ class OrderBook:
                     logging.info(f"STP: skipped self-trade bid {stp_skipped[-1].get('order_id')}")
                     continue
 
-                trade_qty = min(remaining_qty, oldest_bid['qty'])
+                maker_qty = _dec_qty(oldest_bid['qty'])
+                if _qty_done(maker_qty):
+                    bid_queue.popleft()
+                    continue
 
+                trade_qty = min(remaining_qty, maker_qty)
+                if _qty_done(trade_qty):
+                    break
+
+                trade_f = _float_qty(trade_qty)
                 self.execute_trade(
-                    bid_price, trade_qty,
+                    bid_price, trade_f,
                     buyer_id=oldest_bid.get('user_id'),
                     seller_id=sell_order.get('user_id'),
                 )
 
                 remaining_qty -= trade_qty
-                oldest_bid['qty'] -= trade_qty
-                self._sub_qty('BID', bid_price, trade_qty)
+                new_maker = maker_qty - trade_qty
+                oldest_bid['qty'] = _float_qty(new_maker)
+                self._sub_qty('BID', bid_price, trade_f)
 
-                if oldest_bid['qty'] <= QTY_EPS:
+                if _qty_done(new_maker):
                     completed_bid = bid_queue.popleft()
                     bid_id = completed_bid.get('order_id')
                     if bid_id and bid_id in self.order_map:
@@ -376,7 +435,9 @@ class OrderBook:
                         ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
                     self._publish_filled(completed_bid)
 
-            # Restore skipped orders at front of queue preserving time priority
+            # Restore skipped makers at the front in original FIFO order. stp_skipped lists
+            # popleft order (oldest first); appendleft prepends each before the current front,
+            # so we must iterate newest-first (reversed) so the oldest skipped ends up leftmost.
             for o in reversed(stp_skipped):
                 bid_queue.appendleft(o)
 
@@ -384,9 +445,9 @@ class OrderBook:
                 del self.bids[bid_price]
                 self.bid_qty.pop(bid_price, None)
 
-        taker_filled = sell_order['qty'] - remaining_qty
-        if taker_filled > 0:
-            if remaining_qty <= QTY_EPS:
+        taker_filled = orig_qty - remaining_qty
+        if taker_filled > QTY_EPS_DEC:
+            if _qty_done(remaining_qty):
                 self._publish_filled(sell_order)
                 sell_id = sell_order.get('order_id')
                 if sell_id and sell_id in self.order_map:
@@ -394,34 +455,36 @@ class OrderBook:
                     ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
 
         # Add to the book if there is remaining qty (applies to both LIMIT and protected MARKET)
-        if remaining_qty > QTY_EPS:
-            sell_order['qty'] = remaining_qty
+        if not _qty_done(remaining_qty):
+            sell_order['qty'] = _float_qty(remaining_qty)
             if sell_price not in self.asks:
                 self.asks[sell_price] = deque()
             self.asks[sell_price].append(sell_order)
-            self._add_qty('ASK', sell_price, remaining_qty)
+            self._add_qty('ASK', sell_price, _float_qty(remaining_qty))
 
             if order_type == "MARKET":
-                logging.info(f"Market Sell hit slippage protection. Converted to LIMIT at ${sell_price:.2f}. Remaining {remaining_qty} resting.")
+                logging.info(f"Market Sell hit slippage protection. Converted to LIMIT at ${sell_price:.2f}. Remaining {_float_qty(remaining_qty)} resting.")
                 ENGINE_MARKET_REMAINDER_RESTING_TOTAL.labels(side=sell_order.get("side", "SELL")).inc()
 
     def execute_trade(self, price, qty, buyer_id=None, seller_id=None):
         start = time.monotonic()
         ts = time.time()
+        wire_price = _float_price(_dec_price(price))
+        wire_qty = _float_qty(_dec_qty(qty))
         trade_event = {
             "event":     "TRADE",
-            "price":     price,
-            "volume":    qty,
+            "price":     wire_price,
+            "volume":    wire_qty,
             "buyer_id":  buyer_id or "",
             "seller_id": seller_id or "",
             "ts":        ts,
         }
-        logging.info(f">>> TRADE EXECUTED: {qty} @ ${price} <<<")
+        logging.info(f">>> TRADE EXECUTED: {wire_qty} @ ${wire_price} <<<")
 
         ENGINE_TRADES_EXECUTED_TOTAL.inc()
         pipe = self.redis.pipeline()
         pipe.publish(REDIS_PUBSUB_CHANNEL, json.dumps(trade_event))
-        pipe.lpush('trade_history', json.dumps({"price": price, "volume": qty, "ts": ts}))
+        pipe.lpush('trade_history', json.dumps({"price": wire_price, "volume": wire_qty, "ts": ts}))
         pipe.ltrim('trade_history', 0, TRADE_HISTORY_CAP - 1)
         pipe.execute()
         ENGINE_EXECUTE_TRADE_DURATION_SECONDS.observe(time.monotonic() - start)

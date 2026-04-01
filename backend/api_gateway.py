@@ -155,7 +155,12 @@ app.add_middleware(
     allow_credentials=True,
 )
 
-redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
+socket_path = "/var/run/redis/redis.sock"
+if os.path.exists(socket_path):
+    redis_client = redis.Redis(unix_socket_path=socket_path, db=REDIS_DB, decode_responses=True)
+    logging.info("Gateway connected to Redis via Unix Domain Socket.")
+else:
+    redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
 
 
 @app.get("/metrics")

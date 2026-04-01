@@ -33,11 +33,14 @@ services:
   redis:
     image: redis:7-alpine
     container_name: nextbull_redis
-    command: redis-server --appendonly yes --loglevel warning
+    # Intercept boot: chown the socket dir to the 'redis' user, then launch the official server
+    user: "0:0" # chown requires root; docker-entrypoint then drops to `redis` for redis-server
+    command: /bin/sh -c "chown redis:redis /var/run/redis && exec docker-entrypoint.sh redis-server --appendonly yes --loglevel warning --unixsocket /var/run/redis/redis.sock --unixsocketperm 777"
     expose:
       - "6379" # Only exposed to internal_net
     volumes:
       - redis_data:/data
+      - redis_socket:/var/run/redis
     networks:
       - internal_net
     healthcheck:
@@ -56,6 +59,8 @@ services:
     command: python matching_engine.py
     env_file:
       - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
     networks:
       - internal_net
     depends_on:
@@ -75,6 +80,8 @@ services:
     command: python market_generator.py
     env_file:
       - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
     networks:
       - internal_net
     depends_on:
@@ -94,6 +101,8 @@ services:
       - "8080"
     env_file:
       - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
     networks:
       - public_net
       - internal_net
@@ -110,6 +119,8 @@ services:
     command: python portfolio_service.py
     env_file:
       - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
     networks:
       - internal_net
     depends_on:
@@ -129,6 +140,8 @@ services:
       - "8000"
     env_file:
       - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
     networks:
       - public_net
       - internal_net
@@ -235,6 +248,7 @@ services:
 
 volumes:
   redis_data:
+  redis_socket:
   grafana_data:
   caddy_data:
   caddy_config:

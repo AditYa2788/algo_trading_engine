@@ -280,7 +280,12 @@ def _handle_hold_release(r, payload, event_type):
 
 
 def run():
-    r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
+    socket_path = "/var/run/redis/redis.sock"
+    if os.path.exists(socket_path):
+        r = redis.Redis(unix_socket_path=socket_path, db=REDIS_DB, decode_responses=True)
+        logging.info("Portfolio connected to Redis via Unix Domain Socket.")
+    else:
+        r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
     pubsub = r.pubsub()
     pubsub.subscribe(REDIS_PUBSUB_CHANNEL)
     logging.info(f"Subscribed to '{REDIS_PUBSUB_CHANNEL}' — watching TRADE/FILLED/CANCELED events")

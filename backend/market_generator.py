@@ -61,7 +61,12 @@ class SyntheticMarketGenerator:
         self.sigma = sigma  # Volatility
         
         try:
-            self.redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
+            socket_path = "/var/run/redis/redis.sock"
+            if os.path.exists(socket_path):
+                self.redis_client = redis.Redis(unix_socket_path=socket_path, db=REDIS_DB, decode_responses=True)
+                logging.info("Generator connected to Redis via Unix Domain Socket.")
+            else:
+                self.redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
             self.redis_client.ping()
             logging.info("Successfully connected to local Redis server.")
         except redis.ConnectionError:

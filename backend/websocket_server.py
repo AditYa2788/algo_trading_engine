@@ -70,7 +70,12 @@ async def metrics():
     return Response(generate_latest(_REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
 # Shared async Redis client used by both the listener and the endpoint handler
-redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
+socket_path = "/var/run/redis/redis.sock"
+if os.path.exists(socket_path):
+    redis_client = redis.Redis(unix_socket_path=socket_path, db=REDIS_DB, decode_responses=True)
+    logging.info("Broadcaster connected to Redis via Unix Domain Socket.")
+else:
+    redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
 
 
 class ConnectionManager:

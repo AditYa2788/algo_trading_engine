@@ -110,7 +110,12 @@ class OrderBook:
         self.ask_qty = {}  # price -> total resting ask qty
         self._last_depth_ts = 0.0  # monotonic timestamp of the last depth broadcast
 
-        self.redis = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
+        socket_path = "/var/run/redis/redis.sock"
+        if os.path.exists(socket_path):
+            self.redis = redis.Redis(unix_socket_path=socket_path, db=REDIS_DB, decode_responses=True)
+            logging.info("Engine connected to Redis via Unix Domain Socket.")
+        else:
+            self.redis = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
 
     def _add_qty(self, side, price, qty):
         """Increment the running qty total when an order rests on the book."""

@@ -280,23 +280,45 @@ class OrderRequest(BaseModel):
 
 # ── Order endpoints (protected) ──────────────────────────────────────────────
 
-# Compare in 1e-4 USD units. Raw `cash - held < cost` in Lua can mis-fire after HINCRBYFLOAT drift.
+# Atomic: read position + cash/held and reserve BUY cash or SELL short-margin in one eval (no TOCTOU).
 HOLD_SCRIPT = """
 local function to_units(x)
     local n = tonumber(x)
     if n == nil then return 0 end
     return math.floor(n * 10000 + 0.5)
 end
-local cash_u = to_units(redis.call('HGET', KEYS[1], 'cash'))
-local held_u = to_units(redis.call('HGET', KEYS[1], 'held'))
-local cost = tonumber(ARGV[1])
-if cost == nil or cost <= 0 then return 0 end
-local cost_u = to_units(cost)
-if cash_u - held_u < cost_u then
-    return 0
+
+local pkey = KEYS[1]
+local side = ARGV[1]
+local price = tonumber(ARGV[2])
+local qty = tonumber(ARGV[3])
+
+local cash_u = to_units(redis.call('HGET', pkey, 'cash'))
+local held_u = to_units(redis.call('HGET', pkey, 'held'))
+local pos = tonumber(redis.call('HGET', pkey, 'position')) or 0
+
+local hold_amount = 0
+if side == "BUY" then
+    hold_amount = price * qty
+elseif side == "SELL" then
+    local short_qty = qty
+    if pos > 0 then
+        short_qty = math.max(0, qty - pos)
+    end
+    if short_qty > 0 then
+        hold_amount = price * short_qty
+    end
 end
-redis.call('HINCRBYFLOAT', KEYS[1], 'held', cost)
-return 1
+
+if hold_amount <= 0 then return {1, "0"} end
+
+local hold_u = to_units(hold_amount)
+if cash_u - held_u < hold_u then
+    return {0, tostring(hold_amount)}
+end
+
+redis.call('HINCRBYFLOAT', pkey, 'held', hold_amount)
+return {1, tostring(hold_amount)}
 """
 
 @app.post("/api/orders", status_code=201)
@@ -310,7 +332,6 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
     type_label = order.type
     result_label = "queued"
 
-    # --- SURGICAL EDIT START: Dynamic Price Cap & Short Sell Checking ---
     execution_price = order.price
     if order.type == "MARKET":
         try:
@@ -320,53 +341,49 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
             ref_price = MARKET_INITIAL_PRICE
         execution_price = round(ref_price * 1.05, 2) if order.side == "BUY" else round(ref_price * 0.95, 2)
 
-    raw_pf = await redis_client.hgetall(pkey)
-    current_pos = float(raw_pf.get("position", 0))
+    result = await redis_client.eval(
+        HOLD_SCRIPT, 1, pkey, order.side, str(execution_price), str(order.qty),
+    )
+    ok = result[0]
+    required_hold_str = result[1]
+    hold_amount = float(required_hold_str)
 
-    hold_amount = 0.0
-    if order.side == "BUY":
-        hold_amount = round(execution_price * order.qty, 4)
-    elif order.side == "SELL":
-        short_qty = order.qty if current_pos <= 0 else max(0.0, order.qty - current_pos)
-        if short_qty > 0:
-            hold_amount = round(execution_price * short_qty, 4)
+    if not ok:
+        raw_pf = await redis_client.hgetall(pkey)
+        cash_v = float(raw_pf.get("cash") or 0)
+        held_v = float(raw_pf.get("held") or 0)
+        avail_v = cash_v - held_v
+        result_label = "insufficient_cash"
+        GATEWAY_CASH_HOLD_FAILURE_TOTAL.labels(side=side_label).inc()
+        GATEWAY_ORDER_PLACE_TOTAL.labels(side=side_label, type=type_label, result=result_label).inc()
+        GATEWAY_ORDER_PLACE_LATENCY_SECONDS.observe(time.monotonic() - start)
+        logging.warning(
+            "HOLD rejected user=%s cash=%s held=%s avail=%s need=%s price=%s qty=%s",
+            user_id,
+            cash_v,
+            held_v,
+            avail_v,
+            hold_amount,
+            execution_price,
+            order.qty,
+        )
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message":         "Insufficient available cash/margin for this order",
+                "cash":            cash_v,
+                "held":            held_v,
+                "available":       avail_v,
+                "required_hold":   hold_amount,
+            },
+        )
 
     if hold_amount > 0:
-        ok = await redis_client.eval(HOLD_SCRIPT, 1, pkey, str(hold_amount))
-        if not ok:
-            result_label = "insufficient_cash"
-            GATEWAY_CASH_HOLD_FAILURE_TOTAL.labels(side=side_label).inc()
-            GATEWAY_ORDER_PLACE_TOTAL.labels(side=side_label, type=type_label, result=result_label).inc()
-            GATEWAY_ORDER_PLACE_LATENCY_SECONDS.observe(time.monotonic() - start)
-            cash_v = float(raw_pf.get("cash") or 0)
-            held_v = float(raw_pf.get("held") or 0)
-            avail_v = cash_v - held_v
-            logging.warning(
-                "HOLD rejected user=%s cash=%s held=%s avail=%s need=%s price=%s qty=%s",
-                user_id,
-                cash_v,
-                held_v,
-                avail_v,
-                hold_amount,
-                execution_price,
-                order.qty,
-            )
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "message":        "Insufficient available cash for this order",
-                    "cash":           cash_v,
-                    "held":           held_v,
-                    "available":      avail_v,
-                    "required_hold":  hold_amount,
-                },
-            )
         await redis_client.set(f"order_hold:{order_id}", json.dumps({
             "user_id": user_id, "amount": hold_amount,
         }), ex=86400)
         logging.info(f"Held ${hold_amount:.2f} for {order.side} {order.type} {order_id}")
         GATEWAY_CASH_HOLD_SUCCESS_TOTAL.labels(side=side_label).inc()
-    # --- SURGICAL EDIT END ---
 
     engine_payload = {
         "action":    "PLACE",

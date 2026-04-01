@@ -3,6 +3,7 @@ import json
 import logging
 import time
 import redis
+import heapq
 from collections import deque
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
@@ -193,8 +194,8 @@ class OrderBook:
             logging.info(f"Order {order_id} flagged as CANCELED.")
             self.redis.publish(REDIS_PUBSUB_CHANNEL, json.dumps({"event": "CANCELED", "order_id": order_id}))
         else:
-            logging.warning(f"Cancel failed: Order {order_id} not found or already executed.")
-
+            # Demoted from warning to debug to prevent I/O blocking from generator spam
+            logging.debug(f"Cancel ignored: Order {order_id} not found or already executed.")
     def match_buy(self, buy_order, order_type):
         remaining_qty = buy_order['qty']
         available_ask_prices = sorted(self.asks.keys())
@@ -428,20 +429,17 @@ class OrderBook:
             self.broadcast_depth()
 
     def broadcast_depth(self):
-        """O(k) depth snapshot using pre-computed level totals (k = ORDER_BOOK_DEPTH cap)."""
-        bids_depth = [
-            [price, self.bid_qty[price]]
-            for price in sorted(self.bid_qty.keys(), reverse=True)[:ORDER_BOOK_DEPTH]
-        ]
-        asks_depth = [
-            [price, self.ask_qty[price]]
-            for price in sorted(self.ask_qty.keys())[:ORDER_BOOK_DEPTH]
-        ]
+        """O(N log K) depth snapshot: heaps extract top K bid/ask levels without full sorts."""
+        top_bids = heapq.nlargest(ORDER_BOOK_DEPTH, self.bid_qty.keys())
+        bids_depth = [[price, self.bid_qty[price]] for price in top_bids]
+
+        top_asks = heapq.nsmallest(ORDER_BOOK_DEPTH, self.ask_qty.keys())
+        asks_depth = [[price, self.ask_qty[price]] for price in top_asks]
 
         depth_event = {
             "event": "DEPTH",
             "bids": bids_depth,
-            "asks": asks_depth
+            "asks": asks_depth,
         }
         self.redis.publish(REDIS_PUBSUB_CHANNEL, json.dumps(depth_event))
         ENGINE_DEPTH_BROADCAST_TOTAL.inc()

@@ -38,6 +38,17 @@ export type OhlcvHistoryResult = {
   fetchOlder:      () => void;
 };
 
+function isValidOhlcvRow(c: OhlcvCandle): boolean {
+  return (
+    Number.isFinite(c.t)
+    && Number.isFinite(c.o)
+    && Number.isFinite(c.h)
+    && Number.isFinite(c.l)
+    && Number.isFinite(c.c)
+    && Number.isFinite(c.v)
+  );
+}
+
 function toChartPair(c: OhlcvCandle): {
   candle: CandlestickData<UTCTimestamp>;
   volume: HistogramData<UTCTimestamp>;
@@ -58,6 +69,9 @@ export function useOhlcvHistory(resolution: ChartResolution): OhlcvHistoryResult
   const [isReady, setIsReady] = useState(false);
   const [isFetchingOlder, setIsFetchingOlder] = useState(false);
   const [canFetchOlder, setCanFetchOlder]     = useState(true);
+
+  /** Mirrors isFetchingOlder for fetchOlder guard without changing callback identity every fetch */
+  const isFetchingOlderRef = useRef(false);
 
   // Trades buffered while REST fetch is in-flight
   const wsBufferRef  = useRef<HistoryTradeEntry[]>([]);
@@ -114,6 +128,7 @@ export function useOhlcvHistory(resolution: ChartResolution): OhlcvHistoryResult
         const cs: CandlestickData<UTCTimestamp>[] = [];
         const vs: HistogramData<UTCTimestamp>[]   = [];
         for (const c of resp.data) {
+          if (!isValidOhlcvRow(c)) continue;
           const { candle, volume } = toChartPair(c);
           cs.push(candle);
           vs.push(volume);
@@ -152,7 +167,14 @@ export function useOhlcvHistory(resolution: ChartResolution): OhlcvHistoryResult
           }
         }
 
-        oldestTsRef.current = resp.data.length > 0 ? resp.data[0].t : currentBucketStart;
+        let oldestTs = currentBucketStart;
+        for (const c of resp.data) {
+          if (isValidOhlcvRow(c)) {
+            oldestTs = c.t;
+            break;
+          }
+        }
+        oldestTsRef.current = oldestTs;
         phaseRef.current    = 'ready';
         setCandles(cs);
         setVolumes(vs);
@@ -180,7 +202,7 @@ export function useOhlcvHistory(resolution: ChartResolution): OhlcvHistoryResult
 
   // ── Pan-left: called by chart when user scrolls to the left edge ──────────
   const fetchOlder = useCallback(() => {
-    if (isFetchingOlder || !isReady || !canFetchOlder) return;
+    if (isFetchingOlderRef.current || !isReady || !canFetchOlder) return;
     if (oldestTsRef.current === 0) return;
 
     const end   = oldestTsRef.current;
@@ -190,6 +212,7 @@ export function useOhlcvHistory(resolution: ChartResolution): OhlcvHistoryResult
     fetchCtrlRef.current?.abort();
     const ctrl = new AbortController();
     fetchCtrlRef.current = ctrl;
+    isFetchingOlderRef.current = true;
     setIsFetchingOlder(true);
 
     fetchHistoryCandles(resolution, start, end, ctrl.signal)
@@ -197,16 +220,24 @@ export function useOhlcvHistory(resolution: ChartResolution): OhlcvHistoryResult
         if (ctrl.signal.aborted) return;
         if (resp.data.length === 0) { setCanFetchOlder(false); return; }
 
+        // API range is inclusive on `end`; that score equals the oldest bar already in state.
+        // Prepending that row again duplicates `time` → lightweight-charts can throw (Value is null).
+        const boundaryTs = oldestTsRef.current;
+        const rows = resp.data.filter((c) => c.t < boundaryTs && isValidOhlcvRow(c));
+        if (rows.length === 0) {
+          setCanFetchOlder(false);
+          return;
+        }
+
         const cs: CandlestickData<UTCTimestamp>[] = [];
         const vs: HistogramData<UTCTimestamp>[]   = [];
-        for (const c of resp.data) {
+        for (const c of rows) {
           const { candle, volume } = toChartPair(c);
           cs.push(candle);
           vs.push(volume);
         }
 
-        oldestTsRef.current = resp.data[0].t;
-        // Prepend — React will diff and chart's setData handles dedup by time
+        oldestTsRef.current = rows[0].t;
         setCandles((prev) => [...cs, ...prev]);
         setVolumes((prev) => [...vs, ...prev]);
       })
@@ -214,9 +245,10 @@ export function useOhlcvHistory(resolution: ChartResolution): OhlcvHistoryResult
         if (!ctrl.signal.aborted) console.error('[useOhlcvHistory] fetchOlder failed:', err);
       })
       .finally(() => {
-        if (!ctrl.signal.aborted) setIsFetchingOlder(false);
+        isFetchingOlderRef.current = false;
+        setIsFetchingOlder(false);
       });
-  }, [resolution, isReady, isFetchingOlder, canFetchOlder]);
+  }, [resolution, isReady, canFetchOlder]);
 
   return { candles, volumes, isReady, isFetchingOlder, canFetchOlder, fetchOlder };
 }

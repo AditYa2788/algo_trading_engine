@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CandlestickData, HistogramData, LogicalRange, UTCTimestamp } from 'lightweight-charts';
 import { theme } from '../theme';
 import { useMarketStore } from '../store/marketStore';
@@ -7,6 +7,9 @@ import { useChartInit } from '../hooks/useChartInit';
 import { useOhlcvHistory } from '../hooks/useOhlcvHistory';
 import { chartLog } from '../utils/logger';
 import type { ChartResolution } from '../types/market';
+
+/** Pan-left /api/history: ignore spurious range events after a real request */
+const OLDER_FETCH_COOLDOWN_MS = 2500;
 
 const INTERVALS: { label: string; value: ChartResolution }[] = [
   { label: '1s',  value: '1s'  },
@@ -63,13 +66,39 @@ function CandlestickChartInner() {
   // Debounce guard for fetchOlder — prevents firing multiple times while the
   // time scale is still animating to the left edge.
   const fetchOlderDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** lightweight-charts fires subscribeVisibleLogicalRangeChange on every series.update() (live trades). Dedup identical logical ranges so we do not schedule history fetches ~80/s at the left edge. */
+  const lastEdgeLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
+  /** Minimum gap between /api/history pan-left requests (prepend still updates range once). */
+  const lastOlderFetchAtRef = useRef(0);
+  const isFetchingOlderRef = useRef(false);
+  useEffect(() => {
+    isFetchingOlderRef.current = isFetchingOlder;
+  }, [isFetchingOlder]);
   // Latest bar count for visible-range heuristic (avoid effect churn on every tick).
   const candleCountRef = useRef(0);
   candleCountRef.current = candles.length;
 
+  /** Bar count before last full setData — used to restore viewport after pan-left prepend. */
+  const prevCandleCountRef = useRef(0);
+
   // ── Effect 1: Paint base candles when REST data is ready / pan-left prepend
-  useEffect(() => {
+  // useLayoutEffect: setData resets the time scale; restoring logical range in the same
+  // frame avoids a blank flash before paint (especially with 1s / large arrays).
+  useLayoutEffect(() => {
     if (!isReady || !seriesRef.current || !volSeriesRef.current) return;
+
+    const chart = chartRef.current;
+    let oldCount = prevCandleCountRef.current;
+    if (candles.length < oldCount) {
+      oldCount = 0;
+    }
+
+    const prepended =
+      oldCount > 0 && candles.length > oldCount ? candles.length - oldCount : 0;
+    let logicalBefore: LogicalRange | null = null;
+    if (chart && prepended > 0) {
+      logicalBefore = chart.timeScale().getVisibleLogicalRange();
+    }
 
     seriesRef.current.setData(candles as CandlestickData<UTCTimestamp>[]);
     volSeriesRef.current.setData(volumes as HistogramData<UTCTimestamp>[]);
@@ -82,9 +111,24 @@ function CandlestickChartInner() {
     if (volumeBarRef.current) {
       try { volSeriesRef.current.update(volumeBarRef.current as HistogramData<UTCTimestamp>); } catch { /* same */ }
     }
+
+    if (chart && logicalBefore && prepended > 0) {
+      const len = candles.length;
+      const from = logicalBefore.from + prepended;
+      const to = logicalBefore.to + prepended;
+      if (len > 0 && Number.isFinite(from) && Number.isFinite(to)) {
+        try {
+          chart.timeScale().setVisibleLogicalRange({ from, to });
+        } catch {
+          /* range may be invalid during extreme zoom; chart will recover */
+        }
+      }
+    }
+
+    prevCandleCountRef.current = candles.length;
   // candles/volumes reference changes on ready + every pan-left prepend
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isReady, candles, volumes, seriesRef, volSeriesRef]);
+  }, [isReady, candles, volumes, seriesRef, volSeriesRef, chartRef]);
 
   // ── Effect 2: Push each live tick to the chart ────────────────────────────
   useEffect(() => {
@@ -104,15 +148,31 @@ function CandlestickChartInner() {
     if (!chart || !isReady || !canFetchOlder) return;
 
     const handler = (range: LogicalRange | null) => {
-      if (!range || range.from > 2) return; // not near left edge
+      if (!range || range.from > 2) {
+        lastEdgeLogicalRangeRef.current = null;
+        return; // not near left edge
+      }
+      const prev = lastEdgeLogicalRangeRef.current;
+      if (
+        prev
+        && Math.abs(range.from - prev.from) < 1e-6
+        && Math.abs(range.to - prev.to) < 1e-6
+      ) {
+        return; // same viewport as last callback — likely a live candle update, not user pan
+      }
+      lastEdgeLogicalRangeRef.current = { from: range.from, to: range.to };
+
       // Zooming out also drives `from` toward 0 (whole series visible). That must NOT
       // trigger pan-left fetch — setData + prepend corrupts the right edge until reload.
       const n = candleCountRef.current;
       const span = range.to - range.from;
       if (n > 8 && span >= n - 3) return;
+      if (isFetchingOlderRef.current) return;
+      if (Date.now() - lastOlderFetchAtRef.current < OLDER_FETCH_COOLDOWN_MS) return;
       if (fetchOlderDebounceRef.current) return; // already scheduled
       fetchOlderDebounceRef.current = setTimeout(() => {
         fetchOlderDebounceRef.current = null;
+        lastOlderFetchAtRef.current = Date.now();
         fetchOlder();
       }, 200);
     };

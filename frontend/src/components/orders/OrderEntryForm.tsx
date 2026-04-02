@@ -9,9 +9,6 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 
 const fo = theme.font.order;
 
-/** Matches padded input row height so LIMIT vs MARKET does not shift layout. */
-const PRICE_BLOCK_H = 38;
-
 function OrderEntryFormInner() {
   const placing     = useOrderStore((s) => s.placing);
   const placeError  = useOrderStore((s) => s.placeError);
@@ -97,69 +94,11 @@ function OrderEntryFormInner() {
     fontSize:        fo.input,
     width:           '100%',
     outline:         'none',
-    minHeight:       PRICE_BLOCK_H,
     boxSizing:       'border-box',
   };
 
   const submitDisabled = placing || !live;
   const inputsLocked    = !live;
-
-  const priceRow = (
-    <div className="flex shrink-0 flex-col gap-1" style={{ minHeight: 62 }}>
-      <div className="flex items-center justify-between">
-        <label className="font-mono font-ui" style={{ color: theme.text.muted, fontSize: fo.label }}>
-          Price
-        </label>
-        {orderType === 'LIMIT' && lastTrade ? (
-          <button
-            type="button"
-            onClick={fillMarketPrice}
-            disabled={inputsLocked}
-            className="font-mono tabular-nums"
-            style={{
-              fontSize:   fo.label,
-              color:      theme.accent,
-              cursor:     inputsLocked ? 'not-allowed' : 'pointer',
-              background: 'none',
-              border:     'none',
-              opacity:    inputsLocked ? 0.45 : 1,
-            }}
-          >
-            Mid ${lastTrade.price.toFixed(2)}
-          </button>
-        ) : (
-          <span className="inline-block min-w-[4rem]" aria-hidden />
-        )}
-      </div>
-      {orderType === 'LIMIT' ? (
-        <input
-          type="number"
-          min="0"
-          step="0.01"
-          placeholder="0.00"
-          value={priceStr}
-          onChange={(e) => setPriceStr(e.target.value)}
-          style={inputStyle}
-          className="tabular-nums"
-          disabled={inputsLocked}
-        />
-      ) : (
-        <div
-          className="flex items-center rounded border px-2 font-mono tabular-nums"
-          style={{
-            borderColor:     theme.border,
-            backgroundColor: theme.bg.primary,
-            color:           theme.text.muted,
-            fontSize:        fo.input,
-            minHeight:       PRICE_BLOCK_H,
-            boxSizing:       'border-box',
-          }}
-        >
-          Market
-        </div>
-      )}
-    </div>
-  );
 
   const formBody = (
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 py-2 sm:px-3">
@@ -216,7 +155,44 @@ function OrderEntryFormInner() {
         })}
       </div>
 
-      {priceRow}
+      {orderType === 'LIMIT' && (
+        <div className="flex shrink-0 flex-col gap-1">
+          <div className="flex items-center justify-between">
+            <label className="font-mono font-ui" style={{ color: theme.text.muted, fontSize: fo.label }}>
+              Price
+            </label>
+            {lastTrade && (
+              <button
+                type="button"
+                onClick={fillMarketPrice}
+                disabled={inputsLocked}
+                className="font-mono tabular-nums"
+                style={{
+                  fontSize:   fo.label,
+                  color:      theme.accent,
+                  cursor:     inputsLocked ? 'not-allowed' : 'pointer',
+                  background: 'none',
+                  border:     'none',
+                  opacity:    inputsLocked ? 0.45 : 1,
+                }}
+              >
+                Mid ${lastTrade.price.toFixed(2)}
+              </button>
+            )}
+          </div>
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            placeholder="0.00"
+            value={priceStr}
+            onChange={(e) => setPriceStr(e.target.value)}
+            style={inputStyle}
+            className="tabular-nums"
+            disabled={inputsLocked}
+          />
+        </div>
+      )}
 
       <div className="flex flex-col gap-1">
         <label className="font-mono font-ui" style={{ color: theme.text.muted, fontSize: fo.label }}>
@@ -347,7 +323,7 @@ function OrderEntryFormInner() {
     <>
       <div
         className="fixed inset-0 z-[55]"
-        style={{ backgroundColor: 'rgba(0, 0, 0, 0.9)' }}
+        style={{ backgroundColor: 'rgba(0, 0, 0, 03)' }}
         aria-hidden
         onClick={closeSheet}
         role="presentation"

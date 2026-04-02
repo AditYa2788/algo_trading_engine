@@ -43,8 +43,8 @@ export function TopBar() {
   const testMode  = useMarketStore((s) => s.testMode);
   const lastTrade = useMarketStore((s) => s.lastTrade);
   const depth     = useMarketStore((s) => s.depth);
-  const username  = useAuthStore((s) => s.username);
-  const logout    = useAuthStore((s) => s.logout);
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const logout      = useAuthStore((s) => s.logout);
 
   const asks = depth ? [...depth.asks].sort((a, b) => a[0] - b[0]) : [];
   const bids = depth ? [...depth.bids].sort((a, b) => b[0] - a[0]) : [];
@@ -124,26 +124,20 @@ export function TopBar() {
           <span className="text-[10px] sm:text-xs font-mono whitespace-nowrap tabular-nums" style={{ color: STATUS_COLOR[status] }}>
             {STATUS_LABEL[status]}
           </span>
-          {username && (
-            <>
-              <span className="text-xs font-mono hidden sm:inline" style={{ color: theme.text.muted }}>|</span>
-              <span className="text-[10px] sm:text-xs font-mono truncate max-w-20" style={{ color: theme.text.secondary }}>
-                {username}
-              </span>
-              <button
-                type="button"
-                onClick={() => void logout()}
-                className="text-[10px] font-mono px-1 py-0.5 rounded transition-colors shrink-0"
-                style={{
-                  color:           theme.status.disconnected,
-                  backgroundColor: theme.status.disconnected + '15',
-                  border:          `1px solid ${theme.status.disconnected}40`,
-                  cursor:          'pointer',
-                }}
-              >
-                Logout
-              </button>
-            </>
+          {accessToken && (
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="text-[10px] font-mono px-1 py-0.5 rounded transition-colors shrink-0"
+              style={{
+                color:           theme.status.disconnected,
+                backgroundColor: theme.status.disconnected + '15',
+                border:          `1px solid ${theme.status.disconnected}40`,
+                cursor:          'pointer',
+              }}
+            >
+              Logout
+            </button>
           )}
         </div>
       </div>

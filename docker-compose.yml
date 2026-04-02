@@ -130,6 +130,25 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  candle_builder:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_candle_builder
+    command: python candle_builder.py
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
+    networks:
+      - internal_net
+    depends_on:
+      redis:
+        condition: service_healthy
+      engine:
+        condition: service_started
+    restart: unless-stopped
+
   broadcaster:
     build:
       context: ./backend

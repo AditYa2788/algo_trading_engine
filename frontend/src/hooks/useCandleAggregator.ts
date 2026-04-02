@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CandlestickData, UTCTimestamp } from 'lightweight-charts';
-import type { TradeEvent } from '../types/market';
+import type { ChartResolution, TradeEvent } from '../types/market';
 import { theme } from '../theme';
 import { candleLog } from '../utils/logger';
-import { utcSecondsToChartLocalDisplay } from '../utils/chartAggregation';
+import { utcSecondsToChartLocalDisplay, RESOLUTION_SECONDS } from '../utils/chartAggregation';
 
 export type VolumeBar = {
   time:  UTCTimestamp;
@@ -21,8 +21,9 @@ const BEAR_COLOR = theme.chart.bear + 'aa';
 
 export function useCandleAggregator(
   lastTrade: TradeEvent | null,
-  intervalSec: 1 | 5 = 1,
+  resolution: ChartResolution = '1s',
 ): CandleAggResult {
+  const intervalSec    = RESOLUTION_SECONDS[resolution];
   const currentRef     = useRef<CandlestickData<UTCTimestamp> | null>(null);
   const volumeRef      = useRef<number>(0);
   const candleCountRef = useRef(0);
@@ -31,14 +32,14 @@ export function useCandleAggregator(
     useState<CandlestickData<UTCTimestamp> | null>(null);
   const [displayVolume, setDisplayVolume] = useState<VolumeBar | null>(null);
 
-  // Reset aggregator state whenever the interval changes
+  // Reset aggregator state whenever the resolution changes
   useEffect(() => {
     currentRef.current   = null;
     volumeRef.current    = 0;
     candleCountRef.current = 0;
     setDisplayCandle(null);
     setDisplayVolume(null);
-  }, [intervalSec]);
+  }, [resolution]);
 
   useEffect(() => {
     if (!lastTrade) return;

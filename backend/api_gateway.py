@@ -469,6 +469,63 @@ async def cancel_order(order_id: str, user: dict = Depends(get_current_user)):
     return {"message": "Cancel request queued", "order_id": order_id}
 
 
+_VALID_RESOLUTIONS  = {"1s", "5s", "15s", "1m", "5m", "15m", "1h"}
+_MAX_CANDLES        = 5_000   # hard cap — prevents accidental multi-MB responses
+
+# Default look-back per resolution when start=0 (matches candle_builder retention defaults)
+_DEFAULT_LOOKBACK = {
+    "1s": 86_400, "5s": 86_400, "15s": 86_400,
+    "1m": 7 * 86_400, "5m": 30 * 86_400, "15m": 30 * 86_400, "1h": 90 * 86_400,
+}
+
+
+@app.get("/api/history")
+async def get_history(
+    symbol:     str = DEFAULT_SYMBOL,
+    resolution: str = "1s",
+    start:      int = 0,
+    end:        int = 0,
+):
+    if resolution not in _VALID_RESOLUTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid resolution '{resolution}'. Valid: {sorted(_VALID_RESOLUTIONS)}",
+        )
+
+    now = int(time.time())
+
+    if end <= 0:
+        end = now
+    if start <= 0:
+        start = end - _DEFAULT_LOOKBACK[resolution]
+
+    if start >= end:
+        raise HTTPException(status_code=400, detail="'start' must be less than 'end'.")
+    if end > now + 60:
+        raise HTTPException(status_code=400, detail="'end' is too far in the future.")
+
+    key = f"history:ohlcv:{resolution}"
+    raw = await redis_client.zrangebyscore(key, start, end)
+
+    if not raw:
+        return {"symbol": symbol, "resolution": resolution, "start": start, "end": end, "data": []}
+
+    candles = [json.loads(c) for c in raw]
+
+    # Cap response size — if somehow more than _MAX_CANDLES arrived, return the most recent ones
+    if len(candles) > _MAX_CANDLES:
+        candles = candles[-_MAX_CANDLES:]
+
+    return {
+        "symbol":     symbol,
+        "resolution": resolution,
+        "start":      start,
+        "end":        end,
+        "count":      len(candles),
+        "data":       candles,
+    }
+
+
 @app.get("/api/orders")
 async def get_orders(user: dict = Depends(get_current_user)):
     user_id = user["sub"]

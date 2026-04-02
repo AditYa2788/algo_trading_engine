@@ -58,3 +58,18 @@ export type MarketEvent =
   | PortfolioEvent;
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
+
+export type ChartResolution = '1s' | '5s' | '15s' | '1m' | '5m' | '15m' | '1h';
+
+export interface OhlcvCandle {
+  t: number; o: number; h: number; l: number; c: number; v: number;
+}
+
+export interface HistoryApiResponse {
+  symbol:     string;
+  resolution: string;
+  start:      number;
+  end:        number;
+  count:      number;
+  data:       OhlcvCandle[];
+}

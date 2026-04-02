@@ -10,7 +10,23 @@
 
 import type { CandlestickData, HistogramData, UTCTimestamp } from 'lightweight-charts';
 import { theme } from '../theme';
-import type { HistoryTradeEntry } from '../types/market';
+import type { ChartResolution, HistoryTradeEntry } from '../types/market';
+
+export const RESOLUTION_SECONDS: Record<ChartResolution, number> = {
+  '1s': 1, '5s': 5, '15s': 15, '1m': 60, '5m': 300, '15m': 900, '1h': 3600,
+};
+
+/** How many seconds of history to request per resolution on each fetch.
+ *  Matches candle_builder retention defaults — no point asking for more than what's stored. */
+export const INITIAL_WINDOW: Record<ChartResolution, number> = {
+  '1s':  86_400,          // 24 h
+  '5s':  86_400,          // 24 h
+  '15s': 86_400,          // 24 h
+  '1m':  7  * 86_400,     // 7 d
+  '5m':  30 * 86_400,     // 30 d
+  '15m': 30 * 86_400,     // 30 d
+  '1h':  90 * 86_400,     // 90 d
+};
 
 export const BULL_VOL = theme.chart.bull + 'aa'; // ~67% opacity
 export const BEAR_VOL = theme.chart.bear + 'aa';

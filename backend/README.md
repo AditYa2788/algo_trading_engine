@@ -1,9 +1,11 @@
 
 # Backend — Critical Technical Documentation
 
-This document is the authoritative reference for the five Python microservices that power the exchange.  
+This document is the authoritative reference for the **six** Python microservices that power the exchange.  
 It covers what each script does, the exact Redis primitives it touches, and how they cooperate to move
-an order from submission to a live WebSocket frame.
+an order from submission to a live WebSocket frame (and how trade streams become persisted OHLCV).
+
+**How to run** (Docker Compose, dev overrides, URLs) lives in the repository root **[`Readme.md`](../Readme.md)** — not duplicated here.
 
 ---
 
@@ -11,20 +13,20 @@ an order from submission to a live WebSocket frame.
 
 1. [High-Level Architecture](#1-high-level-architecture)
 2. [Redis as the Central Nervous System](#2-redis-as-the-central-nervous-system)
-   - 2.4 [Resetting Redis (fresh portfolios, orders, queues)](#24-resetting-redis-fresh-portfolios-orders-queues)
+   - 2.4 [`history:ohlcv:*` — Redis Sorted Sets (OHLCV)](#24-historyohlcv--redis-sorted-sets-ohlcv)
+   - 2.5 [Resetting Redis (fresh portfolios, orders, queues)](#25-resetting-redis-fresh-portfolios-orders-queues)
 3. [Service-by-Service Reference](#3-service-by-service-reference)
    - 3.1 [Matching Engine (`matching_engine.py`)](#31-matching-engine-matching_enginepy)
    - 3.2 [Synthetic Market Generator (`market_generator.py`)](#32-synthetic-market-generator-market_generatorpy)
    - 3.3 [API Gateway (`api_gateway.py`)](#33-api-gateway-api_gatewaypy)
    - 3.4 [WebSocket Broadcaster (`websocket_server.py`)](#34-websocket-broadcaster-websocket_serverpy)
    - 3.5 [Portfolio Service (`portfolio_service.py`)](#35-portfolio-service-portfolio_servicepy)
+   - 3.6 [Candle Builder (`candle_builder.py`)](#36-candle-builder-candle_builderpy)
 4. [End-to-End Data Flow](#4-end-to-end-data-flow)
 5. [Redis Key Reference](#5-redis-key-reference)
 6. [Configuration & Environment Variables](#6-configuration--environment-variables)
-7. [Startup Order & Dependency Rules](#7-startup-order--dependency-rules)
+7. [Startup Order, Docker Compose & Dependency Rules](#7-startup-order-docker-compose--dependency-rules)
 8. [Known Edge Cases & Design Decisions](#8-known-edge-cases--design-decisions)
-9. [How to Run](#9-how-to-run)
-10. [Roadmap](#10-roadmap)
 
 ---
 
@@ -36,7 +38,7 @@ an order from submission to a live WebSocket frame.
 │                                                                  │
 │   ┌───────────────────┐       ┌──────────────────────────────┐  │
 │   │  market_generator │       │       api_gateway            │  │
-│   │  (GBM-driven bot) │       │  (FastAPI  :8080)            │  │
+│   │  (synthetic flow) │       │  (FastAPI  :8080)            │  │
 │   └────────┬──────────┘       └──────────────┬───────────────┘  │
 │            │  RPUSH                           │  RPUSH           │
 │            ▼                                 ▼                   │
@@ -58,9 +60,11 @@ an order from submission to a live WebSocket frame.
 │                         │  SUBSCRIBE / LRANGE                    │
 │                         ▼                                        │
 │              ┌───────────────────────┐                           │
-│              │  websocket_server     │ ──► ws://localhost:8000   │
-│              │  (FastAPI  :8000)     │     /ws/market            │
+│              │  websocket_server     │ ──► ws://…:8000/ws/market │
+│              │  (FastAPI  :8000)     │     (+ HISTORY on connect)│
 │              └───────────────────────┘                           │
+│                         ▲                                        │
+│   Same channel also ────┴───► candle_builder → ZADD history:ohlcv:* │
 │                                                CONSUMERS: React  │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -73,31 +77,38 @@ There are **two producer paths** into Redis:
 | `api_gateway.py` | Human/bot LIMIT/MARKET/CANCEL orders from the HTTP API | `RPUSH incoming_orders` |
 
 There is exactly **one consumer** of the queue: `matching_engine.py`.  
-After matching, it fans out results over **one Pub/Sub channel** consumed by `websocket_server.py`
-and by `portfolio_service.py` (which subscribes to the same channel to update per-user portfolios
-and publish `PORTFOLIO` snapshots).
+After matching, it fans out results over **one Pub/Sub channel** consumed by `websocket_server.py`,
+`portfolio_service.py`, and `candle_builder.py`. The portfolio service updates per-user Redis hashes
+and publishes `PORTFOLIO` snapshots; the candle builder persists multi-resolution OHLCV into sorted
+sets for `GET /api/history`.
 
 ---
 
 ## 2. Redis as the Central Nervous System
 
-The system uses **three primary Redis structures** (plus per-user portfolio hashes), each with a distinct role:
+The system uses **lists, pub/sub, sorted sets, strings, and hashes** (see §5), each with a distinct role:
 
 ### 2.1 `incoming_orders` — Redis List (Work Queue)
 
 **Purpose**: Decouples order ingestion from order execution.  
 **Write** (both producers): `RPUSH incoming_orders <json>`  
-**Read** (engine only): `BLPOP incoming_orders 0` — blocks until an item arrives, pops from the left.
+**Read** (engine only): `BLPOP incoming_orders <timeout>` — default timeout **`BLPOP_TIMEOUT_SEC`** (1 s). When
+the timeout elapses with no work, the loop still runs: it may execute **`_prune_book()`** (TTL + ghost
+cleanup) on **`SWEEP_INTERVAL_S`** cadence and push metrics to Pushgateway. When an item arrives, it is
+popped from the left.
 
 Because RPUSH appends to the right and BLPOP consumes from the left, this forms a strict FIFO queue.
-The engine never polls; it sleeps in the kernel until work arrives, giving zero idle CPU usage.
+The engine is not a single unbounded block forever: the timeout wake keeps sweeps and metrics alive
+with minimal CPU.
 
 ### 2.2 `market_updates` — Redis Pub/Sub Channel
 
 **Purpose**: Broadcast real-time engine events (trades, depth snapshots, cancellations) to any number of
 WebSocket connections without the engine needing to know how many clients exist.  
-**Publish** (engine): `PUBLISH market_updates <json>`  
-**Subscribe** (broadcaster): `pubsub.subscribe('market_updates')` then `get_message()` polling.
+**Publish** (engine + portfolio): `PUBLISH market_updates <json>`  
+**Subscribe**:
+- **Broadcaster** (`redis.asyncio`): `pubsub.subscribe(...)` then **`get_message(timeout=1.0)`** polling (see §3.4).
+- **Portfolio** and **candle builder** (sync `redis`): **`pubsub.listen()`** blocking loops (see §3.5–3.6).
 
 The following event types flow through this channel (non-exhaustive; the engine and portfolio
 service may emit additional shapes):
@@ -105,7 +116,7 @@ service may emit additional shapes):
 | `event` field | Payload fields | When emitted |
 |---|---|---|
 | `TRADE` | `price`, `volume`, `buyer_id`, `seller_id`, `ts` | Every matched trade |
-| `DEPTH` | `bids[]`, `asks[]` | After every PLACE or CANCEL |
+| `DEPTH` | `bids[]`, `asks[]` | After book-changing activity, **throttled** (at most once per **`DEPTH_THROTTLE_S`**, default 0.1 s) |
 | `CANCELED` | `order_id` | After a successful cancel |
 | `FILLED` | `order_id`, `user_id`, `side` | When a resting or taker order is fully filled |
 | `PORTFOLIO` | `user_id`, `cash`, `position`, `avg_cost`, `realized_pnl`, `held` | Full snapshot after a portfolio-affecting trade or hold change (see §3.5) |
@@ -115,15 +126,28 @@ service may emit additional shapes):
 **Purpose**: Store the last N trades so new WebSocket clients can receive a fully-seeded chart without
 waiting for live trades to accumulate.  
 **Write** (engine): `LPUSH trade_history <json>` followed immediately by `LTRIM trade_history 0 1999`  
-**Read** (broadcaster): `LRANGE trade_history 0 999` — fetched once per new client connection.
+**Read** (broadcaster): `LRANGE trade_history 0 WS_HISTORY_LIMIT-1` — fetched once per new client connection
+(default limit 1000 → indices `0..999`).
 
 Because `LPUSH` prepends, the list is always newest-first. The broadcaster reverses the slice before
 sending so the client receives trades in chronological order.
 
-### 2.4 Resetting Redis (fresh portfolios, orders, queues)
+### 2.4 `history:ohlcv:*` — Redis Sorted Sets (OHLCV)
+
+**Purpose**: Durable, queryable candlesticks for the chart REST API.  
+**Writer**: `candle_builder.py` — on each finalized bar, `ZADD` with **score** = bar open unix time `t` and
+**member** = JSON candle string (redis-py: `zadd(key, {json.dumps(candle): t})`).  
+**Reader**: `api_gateway.py` — `ZRANGEBYSCORE` on `GET /api/history`
+
+There is one key per resolution (`1s`, `5s`, `15s`, `1m`, `5m`, `15m`, `1h`). Each member is a JSON
+object `{"t","o","h","l","c","v"}`; the **score** equals the bar open time `t`, so time-range queries are
+efficient. Old members are pruned on finalize according to per-resolution **retention** (see §3.6 and
+`CANDLE_RETAIN_*` in §6).
+
+### 2.5 Resetting Redis (fresh portfolios, orders, queues)
 
 All exchange state lives in Redis: the order queue, pub/sub is ephemeral, but **hashes and lists**
-(portfolios, `user_orders:*`, `order:*`, `order_hold:*`, `trade_history`, etc.) persist until
+(portfolios, `user_orders:*`, `order:*`, `order_hold:*`, `trade_history`, `history:ohlcv:*`, etc.) persist until
 cleared. To wipe everything and start from a clean slate (e.g. before a demo or after testing):
 
 **Local `redis-server` (default DB 0):**
@@ -164,11 +188,14 @@ and the matching engine’s in-memory LOB is empty until new orders arrive.
 ```python
 self.bids      = {}   # dict[price_float → deque[order_dict]]   — resting buy orders
 self.asks      = {}   # dict[price_float → deque[order_dict]]   — resting sell orders
-self.order_map = {}   # dict[order_id_str → order_dict]         — O(1) cancel lookup
+self.order_map = {}   # dict[order_id_str → order_dict]         — O(1) active-order lookup
+self.bid_qty  = {}   # dict[price_float → float]               — total resting bid qty per level
+self.ask_qty  = {}   # dict[price_float → float]               — total resting ask qty per level
 ```
 
-`bids` and `asks` are plain Python dicts keyed by price. Each price level holds a `collections.deque`
-of order dicts, maintaining FIFO time priority within the level at O(1) append/popleft cost.
+`bids` and `asks` hold FIFO `deque`s per price. **`bid_qty` / `ask_qty`** are updated on every rest, fill,
+and cancel so **`broadcast_depth()`** can build the top-`ORDER_BOOK_DEPTH` levels with heap extracts
+without scanning every deque entry.
 
 #### Order Processing Flow
 
@@ -183,12 +210,11 @@ process_order(message)
         │                    side == "BUY"  ──► match_buy()
         │                    side == "SELL" ──► match_sell()
         │                              │
-        │                    broadcast_depth()
+        │                    _maybe_broadcast_depth()
         │
-        └── action == "CANCEL" ──► cancel_order()   ← O(1) flag in order_map
+        └── action == "CANCEL" ──► cancel_order()   ← O(1): status, level qty, del order_map, PUBLISH
                                         │
-                                   PUBLISH CANCELED
-                                   broadcast_depth()
+                                   _maybe_broadcast_depth()   ← throttled DEPTH
 ```
 
 #### Price-Time Priority
@@ -197,24 +223,28 @@ For a BUY order arriving as taker:
 1. `sorted(self.asks.keys())` — prices iterated lowest-first (best ask first).
 2. At each price level, `ask_queue[0]` is the oldest resting order (FIFO).
 3. Execution stops when `ask_price > buy_price` or `remaining_qty == 0`. **LIMIT** orders use the
-   submitted limit as `buy_price`. **MARKET** orders set `buy_price` to ~**5% above the best ask**
-   (slippage cap); asks above that price are not consumed. Any unfilled quantity **rests on the bid
-   side** at that cap price (limit-style remainder).
+   submitted limit as `buy_price`. **MARKET** buy: the JSON **`price`** field is the **slippage cap**
+   (API gateway sets it to ~+5% vs latest `trade_history` or `MARKET_INITIAL_PRICE` before enqueueing;
+   synthetic generator traffic may omit it, in which case the engine falls back to ~**5% above the best
+   ask**). Asks above the cap are not consumed. Unfilled quantity **rests on the bid** at that cap.
 
-For a SELL order arriving as taker, the mirror applies: `sorted(self.bids.keys(), reverse=True)`,
-with **MARKET** sells using ~**5% below the best bid** and resting remainder on the ask side if needed.
+For a SELL **MARKET** taker, the mirror applies: cap is ~−5% vs reference when `price` is absent in the
+payload, otherwise the payload’s cap; remainder can rest on the ask side.
 
 **Empty opposite book (MARKET only):** if there are no asks (buy) or no bids (sell), the engine cannot
 derive a protection price. The order is **removed from `order_map`** and a **`CANCELED`** event is
 published so clients and metrics do not retain a ghost order.
 
-#### Lazy Deletion for Cancellations
+#### Cancellations, ghosts, and TTL sweep
 
-Rather than scanning all price-level queues (O(N) worst case), `cancel_order()` only sets
-`order_map[order_id]['status'] = "CANCELED"` and removes the entry from `order_map`.
-When the matching loop eventually reaches that resting order at the front of its deque, it checks
-`oldest_ask.get('status') == "CANCELED"` and pops it without execution. This makes cancellation
-O(1) at the time of the cancel request; cleanup happens lazily during the next match attempt.
+`cancel_order()` is **O(1)** for active orders: it sets `status = "CANCELED"`, subtracts the order’s
+**remaining** quantity from **`bid_qty` / `ask_qty`**, **`del`s `order_map[order_id]`**, publishes
+`CANCELED`, then **`_maybe_broadcast_depth()`** (throttled).
+
+The canceled dict may still sit in a price-level deque until a matcher **`popleft`s** it (status check)
+or **`_prune_book()`** removes it. **`_prune_book()`** runs every **`SWEEP_INTERVAL_S`**: it drops deque
+entries that are canceled **or** no longer in `order_map`, and removes resting orders older than
+**`ORDER_TTL_S`**, publishing **`CANCELED`** for TTL expirations and reconciling `bid_qty`/`ask_qty`.
 
 #### Self-Trade Prevention (STP)
 
@@ -292,10 +322,14 @@ With `MARKET_TICK_S=0.1` and `num_orders = random.randint(2, 6)` (mean ~4), the 
 
 **Role**: The only HTTP entry point for human users (and optional bots). Validates credentials (JWT),
 enriches orders with a verified `user_id` from the token, and queues orders without ever touching the
-matching engine directly.
+matching engine directly. Serves **historical OHLCV** from Redis sorted sets populated by
+`candle_builder.py`.
 
 **Port**: `8080` (configurable via `GATEWAY_PORT`)  
 **Framework**: FastAPI + Uvicorn (async I/O, single process)
+
+**Redis**: Prefers the **Unix domain socket** `/var/run/redis/redis.sock` when the socket exists (Docker
+Compose mounts a shared volume); otherwise connects via `REDIS_HOST`/`REDIS_PORT` TCP.
 
 #### Authentication
 
@@ -308,9 +342,11 @@ matching engine directly.
 - **Pre-seeded users** (passwords stored as SHA-256 digests in an in-memory dict): `demo` / `demo123`,
   `judge` / `judge123`, `bot` / `bot123`. Each maps to a stable UUID-style `user_id`.
 - On **login**, the gateway runs `HSETNX` on `portfolio:{user_id}` for `cash`, `position`,
-  `avg_cost`, and `realized_pnl` so first-time users get an initial row without clobbering an existing
-  portfolio.
-- **`JWT_SECRET`** and **`STARTING_CAPITAL`** are configurable via environment (see §6).
+  `avg_cost`, `realized_pnl`, and **`held`** so first-time users get an initial row without clobbering
+  an existing portfolio.
+- **`JWT_SECRET`** is configurable via environment (see §6). Initial **`cash`** on first login uses the
+  gateway’s built-in starting balance constant (aligned with `100_000` unless you change the code);
+  **`STARTING_CAPITAL`** in `.env` is read by **`portfolio_service.py`** when a hash field is missing.
 
 #### Endpoints
 
@@ -319,29 +355,29 @@ matching engine directly.
 | `POST` | `/auth/login` | — | `{"username", "password"}` | Validates credentials; returns `access_token`, `user_id`, `username`; sets refresh cookie; `HSETNX` portfolio hash if new |
 | `POST` | `/auth/refresh` | Cookie `refresh_token` | — | Issues a new access token (same `sub` / `username`) |
 | `GET` | `/auth/me` | Bearer | — | Returns `user_id`, `username`, and current `portfolio` from Redis hash `portfolio:{user_id}` |
-| `POST` | `/api/orders` | Bearer | `OrderRequest` JSON body | Sets `user_id` from JWT `sub`; holds cash for BUY LIMIT (integer-unit Lua check); RPUSHes to `incoming_orders`; persists to `order:{id}` + `user_orders:{uid}`; returns `order_id`, `timestamp`. Insufficient cash → 400 with structured JSON body (see above) |
+| `POST` | `/api/orders` | Bearer | `OrderRequest` JSON body | Sets `user_id` from JWT `sub`; runs `HOLD_SCRIPT` (BUY notional or SELL short margin); may set `order_hold:`; RPUSHes to `incoming_orders`; persists to `order:{id}` + `user_orders:{uid}`; returns `order_id`, `timestamp`. Insufficient cash/margin → 400 with structured JSON (see Cash hold) |
 | `GET` | `/api/orders` | Bearer | — | Returns last 100 orders for the authenticated user from Redis (`user_orders:{uid}` → `order:{id}`) |
+| `GET` | `/api/history` | — | Query: `symbol`, `resolution`, optional `start`/`end` unix seconds | Returns OHLCV candles from `history:ohlcv:{resolution}` via `ZRANGEBYSCORE`. No auth (public market data). Default look-back when `start≤0` matches candle retention (see §3.6). Response capped at 5000 candles. |
+| `GET` | `/healthz` | — | — | Liveness probe; increments a Prometheus counter |
+| `GET` | `/metrics` | — | — | Prometheus scrape target for gateway-specific counters/histograms |
 | `DELETE` | `/api/orders/{order_id}` | Bearer | — | RPUSHes `action=CANCEL` with `user_id` from JWT to `incoming_orders` |
 
-#### Cash Hold Lua Script
+#### Cash hold Lua script (`HOLD_SCRIPT`)
 
-Before RPUSHing a BUY LIMIT order, the gateway runs an atomic Lua script to check available cash and
-reserve the hold amount. To avoid floating-point drift caused by accumulated `HINCRBYFLOAT` operations,
-the comparison is done in **integer units of 1e-4 USD** (i.e. `math.floor(value * 10000 + 0.5)`)
-rather than as raw floats:
+Before RPUSHing any order, the gateway runs one atomic **`EVAL`** on `portfolio:{user_id}`:
 
-```lua
-local function to_units(x) return math.floor(tonumber(x) * 10000 + 0.5) end
-if cash_units - held_units < cost_units then return 0 end
-redis.call('HINCRBYFLOAT', key, 'held', cost)
-```
+- **`BUY`**: reserve **`price * qty`** (LIMIT limit price or MARKET computed cap) if
+  `cash - held` covers it in **1e-4 dollar integer units** (same `to_units` idea as before — avoids
+  float drift on the comparison).
+- **`SELL`**: if the user would go **short** (`qty` beyond current long `position`), reserve
+  **`price * short_qty`** against the same available-cash check; pure long reductions / flattens use
+  **`hold_amount = 0`** (no hold row).
 
-If the hold is rejected, the gateway returns **HTTP 400** with a structured JSON body so the
-frontend can show exact figures without a separate portfolio fetch:
+On success, `HINCRBYFLOAT held` by the computed amount. On failure, returns **HTTP 400** with:
 
 ```json
 {
-  "message":       "Insufficient available cash for this order",
+  "message":       "Insufficient available cash/margin for this order",
   "cash":          95000.0,
   "held":          5000.0,
   "available":     90000.0,
@@ -349,8 +385,7 @@ frontend can show exact figures without a separate portfolio fetch:
 }
 ```
 
-A `WARNING` log line (`HOLD rejected user=… cash=… held=… avail=… need=… price=… qty=…`) is also
-emitted for each rejection to aid debugging.
+The full script lives in **`api_gateway.py`** (`HOLD_SCRIPT`). A `WARNING` log is emitted on rejection.
 
 #### Pydantic Validation (`OrderRequest`)
 
@@ -368,8 +403,12 @@ If any rule fails, FastAPI returns `422 Unprocessable Entity` and nothing is wri
 
 #### CORS
 
-`CORSMiddleware` is configured with `allow_origins=["*"]` and `allow_credentials=True` so the
-frontend can send cookies to `/auth/refresh` in local Docker and deployed environments.
+Browsers reject credentialed requests when `Access-Control-Allow-Origin` is `*`. The gateway uses
+`allow_origin_regex` (not a wildcard origin) with **`allow_credentials=True`** so the SPA can call
+`/auth/login` and `/auth/refresh` with cookies.
+
+Default regex: `https?://(localhost|127\.0\.0\.1)(:\d+)?` — matches local Vite and similar dev servers.
+Override with **`CORS_ALLOW_ORIGIN_REGEX`** for production hostnames (see §6).
 
 ---
 
@@ -383,10 +422,14 @@ connected browser clients. Also serves historical trade data to newly connected 
 
 #### History-First Connect Protocol
 
+The **`/ws/market`** handler **`accept()`**s, sends **`HISTORY`** (or skips if the tape is empty), **`add()`**s
+the socket to the manager, then loops on **`receive_text()`** with a **30 s** timeout to detect dead peers
+without relying on OS TCP keepalive alone.
+
 When a new client opens the WebSocket, the server follows a strict two-step sequence:
 
 ```
-Step 1:  LRANGE trade_history 0 999   (up to WS_HISTORY_LIMIT entries)
+Step 1:  LRANGE trade_history 0 (WS_HISTORY_LIMIT - 1)
          Reverse the slice (Redis stores newest-first, client needs oldest-first)
          Send ONE frame: {"event": "HISTORY", "trades": [...]}
 
@@ -405,15 +448,18 @@ event types.
 #### `ConnectionManager`
 
 A plain Python list tracks all active `WebSocket` objects. All sends fire concurrently via
-`asyncio.gather()` so a slow or stalling client never delays delivery to the others:
+`asyncio.gather()` so a slow or stalling client never delays delivery to the others. Failed sends
+increment a Prometheus error counter and **`remove()`** the socket:
 
 ```python
 async def broadcast(self, message: str):
     async def send_to(ws: WebSocket):
         try:
             await ws.send_text(message)
-        except Exception:
-            self.remove(ws)   # auto-evict broken connections
+        except Exception as e:
+            logging.error(f"Broadcast failed for a client: {e}")
+            BROADCASTER_BROADCAST_ERRORS_TOTAL.inc()
+            self.remove(ws)
 
     await asyncio.gather(*(send_to(ws) for ws in list(self.active_connections)))
 ```
@@ -453,18 +499,42 @@ with no Redis writes.
 **Redis**: Persists each snapshot to a **Hash** at `portfolio:{user_id}` with fields `cash`,
 `position`, `avg_cost`, `realized_pnl`, `held`.
 
-**Cash Hold Release**: Also processes `FILLED` and `CANCELED` events. For each, reads
-`order_hold:{order_id}` (set by the API gateway on BUY LIMIT placement). If present,
-decrements `held` by the stored amount and deletes the key. This ensures reserved cash is
-freed when orders complete or are cancelled.
+**Cash hold release & persisted orders**: On **`FILLED`** and **`CANCELED`**, updates **`order:{order_id}`**
+status in Redis (`filled` / `canceled`) when the key exists, then reads **`order_hold:{order_id}`** (set by
+the gateway when **`held`** was increased). If present, decrements **`held`**, deletes the hold key, and
+publishes a **`PORTFOLIO`** snapshot (publish-only path when the hash was updated via `HINCRBYFLOAT`).
 
-**Pub/Sub**: After each update, publishes a **full** `PORTFOLIO` event (not a delta, includes
-`held`) back to `market_updates` so the broadcaster fans it out to WebSocket clients.
-Portfolio math (cash/position) is driven off `TRADE` legs; hold accounting is driven off
-`FILLED`/`CANCELED` events.
+**Pub/Sub**: After each **`TRADE`**-driven portfolio change, pipelined **`HSET`** + **`PORTFOLIO`** publish.
+Hold releases use **`_publish_portfolio`** after adjusting **`held`**. All **`PORTFOLIO`** payloads are full
+snapshots (not deltas), including **`held`**.
+
+Portfolio math (cash/position/avg_cost/realized_pnl) is driven off **`TRADE`** legs for **`KNOWN_USERS`**;
+hold accounting and order status sync are driven off **`FILLED`**/**`CANCELED`** events.
 
 **Implementation**: Synchronous `redis` client in a dedicated process — it does not participate in the
 matching engine's single-threaded execution model.
+
+---
+
+### 3.6 Candle Builder (`candle_builder.py`)
+
+**Role**: Subscribes synchronously to the same `market_updates` Pub/Sub channel, filters **`TRADE`**
+events, and maintains **in-memory open candles** for seven resolutions (1s through 1h). When a trade
+rolls into a new time bucket, the previous candle is **finalized**: `ZADD` to the matching
+`history:ohlcv:<suffix>` sorted set and **retention pruning** via `ZREMRANGEBYSCORE`.
+
+**Resolutions & keys**: `history:ohlcv:1s` … `history:ohlcv:1h` (see file header in `candle_builder.py`).
+
+**Retention**: Defaults favor shorter retention for dense bars and longer for 1m+ (e.g. 90d for 1h).
+Each interval can be overridden with **`CANDLE_RETAIN_*`** environment variables (seconds of history
+to keep behind the latest finalized bar).
+
+**Redis**: Uses the same Unix-socket-first connection pattern as other backend workers when
+`/var/run/redis/redis.sock` exists.
+
+**Implementation note**: This process uses blocking `pubsub.listen()` on the synchronous `redis` client
+(unlike the broadcaster’s async `get_message` polling). Only `TRADE` payloads drive candles; other
+event types are ignored.
 
 ---
 
@@ -474,7 +544,7 @@ matching engine's single-threaded execution model.
 
 ```
 market_generator.py
-  1. calculate_next_price()   → new GBM S_t
+  1. calculate_next_price()   → new mean-reverting log-price step S_t
   2. generate_orders(S_t)     → list of BUY/SELL dicts
   3. RPUSH incoming_orders    (one RPUSH per order)
 
@@ -485,7 +555,7 @@ matching_engine.py
        ├── PUBLISH market_updates  {"event":"TRADE","price":...,"volume":...,"buyer_id":...,"seller_id":...}
        └── LPUSH trade_history     {"price":...,"volume":...,"ts":...}
      _publish_filled() as needed → {"event":"FILLED","order_id":...,"user_id":...,"side":...}
-  7. broadcast_depth()
+  7. _maybe_broadcast_depth()  (throttled — may skip if within DEPTH_THROTTLE_S)
        └── PUBLISH market_updates  {"event":"DEPTH","bids":[...],"asks":[...]}
 
 websocket_server.py
@@ -506,10 +576,9 @@ api_gateway.py
   3. JWT validated via Depends(get_current_user) → 401 if missing/invalid/expired
   4. Pydantic validates payload → 422 if invalid
   5. Assigns order_id (UUID4), timestamp, user_id from JWT sub
-  6. BUY LIMIT orders: atomic Lua script (integer-unit comparison to avoid float drift)
-     checks cash_units - held_units >= cost_units, then HINCRBYFLOAT held +cost
-     → 400 with {message, cash, held, available, required_hold} JSON if insufficient
-     SET order_hold:{order_id} {"user_id","amount"} EX 86400
+  6. HOLD_SCRIPT: atomic cash/held/position check; HINCRBYFLOAT held when hold_amount > 0
+     (BUY full notional; SELL only for short-extension leg). → 400 with structured JSON if insufficient
+     SET order_hold:{order_id} when hold_amount > 0 EX 86400
   7. RPUSH incoming_orders  {"action":"PLACE","order_id":"...","user_id":"<from JWT>",...}
   8. Returns {"order_id":"...","timestamp":...}  to frontend
 
@@ -527,9 +596,8 @@ api_gateway.py
 
 matching_engine.py
   3. BLPOP → process_order() → cancel_order(order_id)
-  4. Flags order_map[order_id]['status'] = "CANCELED"  (O(1))
-  5. PUBLISH market_updates  {"event":"CANCELED","order_id":"..."}
-  6. broadcast_depth()
+  4. O(1): status CANCELED, adjust bid_qty/ask_qty, del order_map[order_id], PUBLISH CANCELED
+  5. _maybe_broadcast_depth()  (throttled DEPTH)
 
 portfolio_service.py
   7. Reads order_hold:{order_id} → if exists, HINCRBYFLOAT held -(amount), DELETE key
@@ -547,12 +615,31 @@ Browser
   1. WebSocket connect to ws://localhost:8000/ws/market
 
 websocket_server.py
-  2. LRANGE trade_history 0 999   (newest-first from Redis)
+  2. LRANGE trade_history 0 (WS_HISTORY_LIMIT - 1)   (newest-first from Redis)
   3. Reverse slice → chronological order
-  4. Send {"event":"HISTORY","trades":[...up to 1000 entries...]}
+  4. Send {"event":"HISTORY","trades":[...up to WS_HISTORY_LIMIT entries...]}
   5. Add to manager.active_connections
   6. Client now receives all live TRADE / DEPTH / CANCELED / FILLED / PORTFOLIO events
 ```
+
+In production behind **Caddy**, the WebSocket URL is same-origin (for example `ws://localhost/ws/market` or `wss://…/ws/market`), not `localhost:8000` directly.
+
+### Path E — REST OHLCV (`GET /api/history`)
+
+```
+candle_builder.py (continuous)
+  1. SUBSCRIBE market_updates → on TRADE, update in-memory candles per resolution
+  2. On bucket rollover: ZADD history:ohlcv:{resolution}, ZREMRANGEBYSCORE prune old scores
+
+Frontend or API client
+  3. GET /api/history?resolution=1m&start=<unix>&end=<unix>   (no JWT required)
+
+api_gateway.py
+  4. ZRANGEBYSCORE on history:ohlcv:1m → JSON { symbol, resolution, data: [ {t,o,h,l,c,v}, ... ] }
+```
+
+This path is **independent** of the WebSocket `HISTORY` frame (Path D): the list `trade_history` seeds
+the live tape; sorted sets seed **aggregated** candles for arbitrary intervals and look-back windows.
 
 ---
 
@@ -561,60 +648,77 @@ websocket_server.py
 | Key | Type | Writer | Reader | Purpose |
 |---|---|---|---|---|
 | `incoming_orders` | List | `api_gateway`, `market_generator` | `matching_engine` (BLPOP) | Order work queue |
-| `market_updates` | Pub/Sub Channel | `matching_engine`, `portfolio_service` (PUBLISH) | `websocket_server`, `portfolio_service` (SUBSCRIBE) | Live event broadcast |
-| `trade_history` | List (ring buffer) | `matching_engine` (LPUSH + LTRIM) | `websocket_server` (LRANGE) | Historical trades for chart seeding |
-| `portfolio:{user_id}` | Hash | `api_gateway` (HSETNX on login), `portfolio_service` (HSET) | `api_gateway` (`GET /auth/me`), `portfolio_service` | Per-user cash, position, avg_cost, realized_pnl |
+| `market_updates` | Pub/Sub Channel | `matching_engine`, `portfolio_service` (PUBLISH) | `websocket_server`, `portfolio_service`, `candle_builder` (SUBSCRIBE) | Live event broadcast |
+| `trade_history` | List (ring buffer) | `matching_engine` (LPUSH + LTRIM) | `websocket_server` (LRANGE) | Raw trade tape for WebSocket `HISTORY` on connect |
+| `history:ohlcv:{resolution}` | Sorted set (ZSET) | `candle_builder` (ZADD + prune) | `api_gateway` (`GET /api/history`) | OHLCV candles; score = bar open unix time |
+| `portfolio:{user_id}` | Hash | `api_gateway` (HSETNX on login + hold path), `portfolio_service` (HSET) | `api_gateway` (`GET /auth/me`), `portfolio_service` | `cash`, `position`, `avg_cost`, `realized_pnl`, `held` |
+| `order_hold:{order_id}` | String (JSON, TTL) | `api_gateway` (SET on BUY LIMIT) | `portfolio_service` (GET/DEL on FILLED/CANCELED) | Reserved amount for hold release |
+| `order:{order_id}` | String (JSON, TTL) | `api_gateway` | `api_gateway` (`GET /api/orders`), `portfolio_service` (status updates) | Full order record |
+| `user_orders:{user_id}` | List (capped) | `api_gateway` (LPUSH) | `api_gateway` (`GET /api/orders`) | Last ~100 order IDs for listing |
 
 **Memory bounds**:
 - `incoming_orders`: unbounded in theory; in practice drains as fast as it fills because `BLPOP` is
   always waiting. Under normal load it stays near-empty.
 - `trade_history`: hard-capped at `TRADE_HISTORY_CAP` (default 2000) entries via `LTRIM` after
   every write. At ~80 trades/sec that is ~25 seconds of history.
+- `history:ohlcv:*`: bounded by **per-resolution retention** in `candle_builder` (pruned on each
+  finalized candle). Dense resolutions (1s–15s) default to ~24h; higher timeframes default to days–weeks.
 
 ---
 
 ## 6. Configuration & Environment Variables
 
 Services load profile-based env files via `backend/env_loader.py`:
-- local/dev: `backend/.env.local`
-- deployment: `backend/.env.prod`
-- optional legacy fallback: `backend/.env`
 
-Copy `backend/.env.example` to both profile files and adjust values per environment.
+1. **`backend/.env.<BACKEND_ENV>`** — **`BACKEND_ENV`** defaults to **`local`** when unset (e.g. **`backend/.env.prod`** when `BACKEND_ENV=prod` inside that file or in the process env).
+2. Optional **`backend/.env`** (gitignored) — legacy local override; does not override variables already set in the process.
+
+**`backend/.env.prod`** is tracked in git for Docker defaults. Root **`.env`** sets **`BACKEND_ENV_FILE`**
+(default `./backend/.env.prod`) for Compose `env_file` injection.
 
 | Variable | Default | Used by |
 |---|---|---|
-| `REDIS_HOST` | `localhost` | All services |
+| `BACKEND_ENV` | `local` (when unset before load) | `env_loader` — which **`backend/.env.<profile>`** file to load |
+| `REDIS_HOST` | `localhost` | All services (TCP fallback when Unix socket absent) |
 | `REDIS_PORT` | `6379` | All services |
 | `REDIS_DB` | `0` | All services |
-| `REDIS_PUBSUB_CHANNEL` | `market_updates` | Engine (PUBLISH), Broadcaster (SUBSCRIBE), Portfolio (SUBSCRIBE + PUBLISH) |
-| `DEFAULT_SYMBOL` | `SYNTH` | Gateway, Generator |
-| `JWT_SECRET` | (see `.env.example`) | API Gateway (sign/verify JWTs) |
-| `STARTING_CAPITAL` | `100000` | API Gateway (initial `cash` on first login), Portfolio (defaults when hash missing) |
+| `REDIS_PUBSUB_CHANNEL` | `market_updates` | Engine (PUBLISH), Broadcaster / Portfolio / Candle builder (SUBSCRIBE), Portfolio (PUBLISH) |
+| `CORS_ALLOW_ORIGIN_REGEX` | local dev regex | API Gateway — CORS `allow_origin_regex` for credentialed browser calls |
+| `DEFAULT_SYMBOL` | `SYNTH` | Gateway (`/api/history` default symbol param), Generator |
+| `JWT_SECRET` | (see `backend/.env.prod`) | API Gateway (sign/verify JWTs) |
+| `STARTING_CAPITAL` | `100000` | Portfolio service (defaults when hash missing); gateway seeds first login with the same nominal value (see `api_gateway.py` constant) |
 | `GATEWAY_PORT` | `8080` | API Gateway |
 | `BROADCASTER_PORT` | `8000` | WebSocket Broadcaster |
 | `WS_HISTORY_LIMIT` | `1000` | Broadcaster (max trades sent to new client) |
 | `TRADE_HISTORY_CAP` | `2000` | Engine (max entries in `trade_history` list) |
 | `ORDER_BOOK_DEPTH` | `10` | Engine (price levels per side in DEPTH event) |
-| `MARKET_INITIAL_PRICE` | `150.0` | Generator (S₀) |
+| `DEPTH_THROTTLE_S` | `0.1` | Engine — minimum seconds between DEPTH publishes |
+| `ORDER_TTL_S` | `60` | Engine — resting order max age before TTL sweep cancels |
+| `SWEEP_INTERVAL_S` | `5` | Engine — seconds between `_prune_book()` passes |
+| `MARKET_INITIAL_PRICE` | `150.0` | Generator (S₀); Gateway (fallback reference price when recent trade history is empty) |
 | `MARKET_MU` | `0.00005` | Generator (mean-reversion strength θ) |
-| `MARKET_SIGMA` | `0.0015` | Generator (GBM volatility σ) |
+| `MARKET_SIGMA` | `0.0015` | Generator (volatility σ) |
 | `MARKET_TICK_S` | `0.1` | Generator (sleep between ticks, seconds) |
+| `CANDLE_RETAIN_1S` … `CANDLE_RETAIN_1H` | (see `candle_builder.py`) | Candle builder — seconds of history to retain per resolution |
 | `PUSHGATEWAY_URL` | (unset) | Engine / Generator / Portfolio (push metrics) |
 | `METRICS_PUSH_INTERVAL_SEC` | `10` | Engine / Generator / Portfolio (push cadence) |
 | `BLPOP_TIMEOUT_SEC` | `1` | Matching Engine (periodic Pushgateway flush) |
+
+**Unix socket (Docker)**: When `/var/run/redis/redis.sock` exists inside the container, gateway,
+broadcaster, engine, generator, portfolio, and candle builder **prefer that path** (shared volume from
+Compose) instead of TCP — same logical `REDIS_DB`, lower latency than routing through the bridge.
 
 Metrics export:
 - API Gateway exposes `GET /metrics` (Prometheus job: `api_gateway`)
 - WebSocket Broadcaster exposes `GET /metrics` (Prometheus job: `broadcaster`)
 - Matching Engine / Market Generator / Portfolio Service push metrics to Pushgateway
   using `prometheus_client` (no HTTP `/metrics` server in those processes)
-- Prometheus scrapes `redis_exporter`, the jobs above, and `pushgateway` (see repo root `prometheus.yml`).
-- Grafana dashboards are **file-provisioned** from `grafana/` (see root `Readme.md` and `Deployment.md`).
+- Prometheus scrapes the **`redis`** job (`redis_exporter:9121`), **`api_gateway`**, **`broadcaster`**, and **`pushgateway`** (see repo root `prometheus.yml`).
+- Grafana dashboards are **file-provisioned** from `grafana/` (see repo root documentation).
 
 ### Structured JSON Logging
 
-All five services share a single log formatter defined in **`backend/log_config.py`** (stdlib only, no
+All six backend processes share a single log formatter defined in **`backend/log_config.py`** (stdlib only, no
 new dependencies). Each service calls `setup_logging("<service_name>")` once at module load, which
 replaces the root logger's handler with a JSON-emitting `StreamHandler`. Every log line is a single
 JSON object:
@@ -627,7 +731,7 @@ JSON object:
 |---|---|
 | `timestamp` | ISO-8601 local time of the log record |
 | `level` | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL` |
-| `service` | Fixed per-process label (`gateway`, `engine`, `generator`, `portfolio`, `broadcaster`) |
+| `service` | Fixed per-process label (`gateway`, `engine`, `generator`, `portfolio`, `broadcaster`, `candle_builder`) |
 | `logger` | Python logger name (usually `root`) |
 | `message` | Human-readable log text; exception tracebacks appended inline if present |
 
@@ -644,27 +748,57 @@ The **Synthetic Bull — Logs** Grafana dashboard (`/grafana/d/nextbull-logs`) e
 
 ---
 
-## 7. Startup Order & Dependency Rules
+## 7. Startup Order, Docker Compose & Dependency Rules
+
+### 7.1 Local process order (without Compose)
 
 ```
-1. redis-server                           # must be reachable before anything else
-2. python3 backend/matching_engine.py     # must be consuming the queue BEFORE orders are pushed
-3. python3 backend/market_generator.py    # start pushing orders only after engine is consuming
-4. python3 backend/websocket_server.py   # subscribe to Pub/Sub channel
-5. python3 backend/portfolio_service.py   # subscribe to Pub/Sub (can run alongside broadcaster)
-6. python3 backend/api_gateway.py        # open HTTP API to external clients
+1. redis-server
+2. python3 backend/matching_engine.py
+3. python3 backend/market_generator.py
+4. python3 backend/websocket_server.py
+5. python3 backend/portfolio_service.py
+6. python3 backend/candle_builder.py
+7. python3 backend/api_gateway.py
 ```
 
 **Why engine before generator?**  
-If the generator starts first, it may push hundreds of orders into `incoming_orders` before the
-engine connects. Those orders will eventually process correctly (BLPOP is durable), but the initial
-burst can create an artificially large backlog and trigger memory warnings.
-Starting the engine first means `BLPOP` is already waiting the instant the first order arrives.
+If the generator starts first, it may push a large backlog into `incoming_orders` before the engine
+consumes. `BLPOP` is durable, but the burst can stress memory; starting the engine first avoids that.
 
 **Why Redis first?**  
-All services attempt a Redis connection at startup. `market_generator.py` explicitly calls
-`redis_client.ping()` and exits with an error if Redis is unreachable. The others will crash on
-their first Redis operation. Redis must be healthy before any Python process starts.
+`market_generator.py` calls `ping()` and exits if Redis is unreachable; other processes fail on first
+Redis use.
+
+### 7.2 Root `docker-compose.yml` (authoritative layout)
+
+Compose lives at the **repository root** (not under `backend/`). Backend containers share the
+**`redis_socket`** named volume so **`/var/run/redis/redis.sock`** is available inside **`redis`** and
+all Python services (see §6). The **`redis`** service also **`expose`s port 6379** on **`internal_net`**
+for **`redis_exporter`** (`REDIS_ADDR=redis://redis:6379`); nothing maps **`:6379`** to the host by default.
+
+| Service (compose key) | Role | Typical `depends_on` |
+|---|---|---|
+| `redis` | Redis 7 + AOF + Unix socket | — |
+| `engine` | `python matching_engine.py` | `redis` healthy |
+| `generator` | `python market_generator.py` | `redis` healthy, `engine` started |
+| `portfolio` | `python portfolio_service.py` | `redis` healthy, `engine` started |
+| `candle_builder` | `python candle_builder.py` | `redis` healthy, `engine` started |
+| `gateway` | `uvicorn api_gateway:app :8080` | `redis` healthy |
+| `broadcaster` | `uvicorn websocket_server:app :8000` | `redis` healthy |
+| `caddy` | Edge proxy + static SPA | `gateway`, `broadcaster`, `grafana` |
+| `loki`, `promtail`, `prometheus`, `pushgateway`, `redis_exporter`, `grafana` | Observability | see compose file |
+
+**Environment injection**: each backend service uses **`env_file: ${BACKEND_ENV_FILE:-./backend/.env.prod}`** —
+override in root **`.env`** (e.g. another file path) or use a gitignored **`backend/.env`** for host-only overrides.
+
+### 7.3 `docker-compose.dev.yml` (override only)
+
+Merges with the base file: **`engine` / `generator` / `portfolio` / `candle_builder`** use **`watchfiles`**
+and a **`./backend:/app`** bind mount; **`gateway` / `broadcaster`** use **`uvicorn --reload`**; an extra
+**`frontend`** service runs **Bun + Vite** on **`:5173`** with **`VITE_*`** pointing at host-mapped
+**`8080` / `8000`** (direct gateway/broadcaster, not through Caddy). The base stack (including **Caddy**)
+still runs unless you scale it down — see **[`Readme.md`](../Readme.md)** for how the team uses dev vs prod-like compose.
 
 ---
 
@@ -672,18 +806,16 @@ their first Redis operation. Redis must be healthy before any Python process sta
 
 ### Market order partial fills and remainder
 
-**MARKET** orders execute against the opposite book up to a **slippage cap** (~5% through the best
-price). If quantity remains, that remainder **rests** on the book at the cap price (behaving like a
-limit for the unfilled portion). **`FILLED`** is published only when the order’s quantity reaches
-zero. If the opposite side is **empty** on arrival, the order is **not** placed: it is removed from
-`order_map` and **`CANCELED`** is published.
+**MARKET** orders execute against the opposite book up to a **slippage cap** carried in the order’s
+**`price`** field when the gateway (or generator) supplies it; otherwise the engine falls back to ~±5%
+from the best quote (see §3.1). Remainder **rests** at that cap. **`FILLED`** fires only when quantity
+reaches zero. Empty opposite book on arrival → **`order_map`** removal and **`CANCELED`**.
 
-### Lazy-Deleted Order Accumulation
+### Ghost deque entries after cancel / TTL
 
-Canceled orders remain as ghost entries inside their price-level deques until the matching loop
-encounters them. Under high-frequency cancel traffic, stale entries can accumulate in the book and
-slow down the matching loop for that price level. A background garbage collection routine (not yet
-implemented) should periodically walk the book and prune zero-quantity and canceled entries.
+Canceled orders are removed from **`order_map`** immediately, but the dict may remain in a deque until
+the matcher or **`_prune_book()`** removes it. Periodic **`_prune_book()`** (see §3.1) limits how long
+ghosts and expired resting orders survive without a dedicated manual GC milestone.
 
 ### Single-Threaded Engine
 
@@ -699,46 +831,3 @@ at a time in strict FIFO order.
 The broadcaster reverses this slice before sending so the React chart receives trades in
 chronological (oldest-first) order for correct OHLCV aggregation.
 Any code reading `trade_history` directly from Redis must account for this reversal.
-
----
-
-## 9. How to Run
-
-Use Docker Compose for both production-like runs and local development.
-
-**Production-like local stack:**
-
-```bash
-docker compose up --build
-```
-
-**Local development with hot reload (backend + frontend HMR):**
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
-```
-
-In dev mode:
-- `gateway` and `broadcaster` run with `uvicorn --reload`
-- `engine`, `generator`, and `portfolio` restart on Python file changes via `watchfiles`
-- frontend runs as a `frontend` service with Vite HMR on `http://localhost/`
-
----
-
-## 10. Roadmap
-
-### Phase 3 — Auth & portfolio (DONE)
-
-- JWT-based login, refresh cookie, and `GET /auth/me` with Redis-backed portfolio snapshot.
-- Protected order API; `user_id` from JWT only.
-- Portfolio service: `TRADE`-driven positions, `portfolio:{user_id}` hashes, `PORTFOLIO` WebSocket events.
-
-*(FILLED notifications for order status are already implemented in the matching engine and
-broadcaster; no separate “fill notifications” milestone.)*
-
-### Phase 4 — Observability: structured logging + Loki (DONE)
-
-- Shared `log_config.py` JSON formatter (zero new dependencies).
-- All five services emit `{“timestamp”,”level”,”service”,”logger”,”message”}` JSON lines to stdout.
-- Promtail Docker-socket discovery promotes `service` and `level` to Loki stream labels.
-- Grafana **Synthetic Bull — Logs** dashboard: log rate, error rate, service explorer, all-container view.

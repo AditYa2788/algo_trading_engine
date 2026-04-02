@@ -9,10 +9,11 @@ def load_backend_env() -> None:
     Load backend environment profile.
 
     Priority:
-    1) backend/.env.<BACKEND_ENV>   (default BACKEND_ENV=local)
-    2) backend/.env                  (legacy fallback)
+    1) backend/.env.<BACKEND_ENV>   (default BACKEND_ENV=local, e.g. .env.prod)
+    2) backend/.env                 (optional local override; gitignored)
 
     Existing process environment variables are never overridden.
+    Docker Compose injects env_file vars before Python starts; dotenv fills gaps only.
     """
     base = Path(__file__).parent
     profile = os.getenv("BACKEND_ENV", "local").strip().lower()

@@ -1,9 +1,11 @@
 
 # Frontend — Critical Technical Documentation
 
-This document is the authoritative reference for the React trading terminal. It covers the Zustand
-state architecture, every component's data dependencies, WebSocket event handling, the candle
-aggregation pipeline, JWT authentication and portfolio sync, and the high-frequency order lifecycle.
+Authoritative reference for the React trading terminal: Zustand stores, WebSocket + REST chart pipeline,
+responsive layout, order lifecycle (including **`canceling`** and toasts), JWT auth, and portfolio sync.
+
+**How to run** the app (Docker Compose, Caddy, dev overrides) is documented in the repository root
+**[`Readme.md`](../Readme.md)** — not duplicated here.
 
 ---
 
@@ -16,34 +18,29 @@ aggregation pipeline, JWT authentication and portfolio sync, and the high-freque
    - 3.2 [Order Store (`orderStore.ts`)](#32-order-store-orderstorets)
    - 3.3 [Auth Store (`authStore.ts`)](#33-auth-store-authstorets)
    - 3.4 [Portfolio Store (`portfolioStore.ts`)](#34-portfolio-store-portfoliostorets)
-   - 3.5 [Why Not Redux / Context](#35-why-not-redux--context)
-4. [WebSocket Event Pipeline](#4-websocket-event-pipeline)
-5. [Component Reference](#5-component-reference)
-   - 5.1 [CandlestickChart](#51-candlestickchart)
-   - 5.2 [OrderBook](#52-orderbook)
-   - 5.3 [OrderPanel](#53-orderpanel)
-   - 5.4 [App / TopBar](#54-app--topbar)
-   - 5.5 [LoginPage](#55-loginpage)
-   - 5.6 [PortfolioWidget](#56-portfoliowidget)
-6. [Order Sizing & Hold Alignment](#6-order-sizing--hold-alignment-srcservicesordersizingts)
-7. [Order Lifecycle & Race Condition Handling](#7-order-lifecycle--race-condition-handling)
-8. [Logger Reference](#8-logger-reference)
-9. [Environment Variables](#9-environment-variables)
-10. [Running the Frontend](#10-running-the-frontend)
+   - 3.5 [Why Zustand (not Context / Redux)](#35-why-zustand-not-context--redux)
+4. [WebSocket & REST Data Paths](#4-websocket--rest-data-paths)
+5. [Layout & Responsive Shell](#5-layout--responsive-shell)
+6. [Component & Hook Reference](#6-component--hook-reference)
+7. [Services & Buses](#7-services--buses)
+8. [Order Sizing (`orderSizing.ts`)](#8-order-sizing-ordersizingts)
+9. [Order Lifecycle & Race Handling](#9-order-lifecycle--race-handling)
+10. [Logger Reference](#10-logger-reference)
+11. [Environment Variables](#11-environment-variables)
 
 ---
 
 ## 1. Tech Stack
 
-| Layer | Library | Purpose |
+| Layer | Library | Notes |
 |---|---|---|
-| Framework | React 18 + Vite | Component tree, HMR dev server |
-| Language | TypeScript 5 | Full type safety across all layers |
-| Styling | Tailwind CSS | Utility classes for layout |
-| State | **Zustand v5** | Global stores with selective subscriptions |
-| Charting | TradingView Lightweight Charts v5 | OHLCV candlestick rendering |
-| HTTP | axios | Orders, auth (`/auth/login`, `/auth/refresh`, `/auth/me`), interceptors |
-| Package manager | bun | Fast install + dev server start |
+| Framework | **React 19** + **Vite 8** | `createRoot`, HMR |
+| Language | **TypeScript ~5.9** | `tsc -b` before production build |
+| Styling | **Tailwind CSS v4** | `@tailwindcss/vite` plugin |
+| State | **Zustand v5** + `subscribeWithSelector` | Narrow selectors + cross-store wiring |
+| Charting | **Lightweight Charts v5** | Candlesticks + volume histogram |
+| HTTP | **axios** | Auth + orders (`fetch` used for **`/api/history`** in `historyApi.ts`) |
+| Package manager | **bun** (Docker dev image) or **npm** | `package.json` scripts use `vite` / `tsc` |
 
 ---
 
@@ -52,27 +49,49 @@ aggregation pipeline, JWT authentication and portfolio sync, and the high-freque
 ```
 frontend/src/
 ├── store/
-│   ├── marketStore.ts      # WebSocket connection + market data (Zustand)
-│   ├── orderStore.ts       # Order placement, cancel, fill tracking (Zustand)
-│   ├── authStore.ts        # JWT login, logout, refresh; axios interceptors
-│   └── portfolioStore.ts   # Portfolio snapshot + WS sync (Zustand)
+│   ├── marketStore.ts       # WebSocket lifecycle + market slices
+│   ├── orderStore.ts        # Orders, place/cancel, FILLED/CANCELED sync, toasts
+│   ├── authStore.ts         # JWT, axios interceptors, init/refresh
+│   └── portfolioStore.ts    # Portfolio + PORTFOLIO WS sync
 ├── components/
-│   ├── CandlestickChart.tsx # TradingView chart + interval selector
-│   ├── OrderBook.tsx        # Live bid/ask depth grid
-│   ├── OrderPanel.tsx       # Order form + My Orders table
-│   ├── LoginPage.tsx        # Username/password gate before terminal
-│   └── PortfolioWidget.tsx  # Cash, P&L, position (mark-to-market)
+│   ├── CandlestickChart.tsx # Chart + intervals + pan-left history
+│   ├── OrderBook.tsx        # Depth ladder + flash + cumulative depth SVG
+│   ├── OrderDepthChart.tsx  # Cumulative bid/ask depth chart
+│   ├── OrderPanel.tsx       # Legacy stack (entry + open orders) — not used by main layout
+│   ├── PortfolioWidget.tsx
+│   ├── LoginPage.tsx
+│   ├── layout/
+│   │   ├── TradingTerminalLayout.tsx  # TopBar + desktop/mobile grids
+│   │   ├── TopBar.tsx                 # Logo, symbol, spread, status, logout
+│   │   └── MobileTradingPanels.tsx    # Swipe tabs: Book | Orders | Portfolio
+│   ├── orders/
+│   │   ├── OrderEntryForm.tsx
+│   │   └── OpenOrdersList.tsx
+│   └── system/
+│       ├── ToastStack.tsx
+│       └── DisconnectOverlay.tsx
 ├── hooks/
-│   └── useCandleAggregator.ts  # Aggregates raw trades into OHLCV buckets
+│   ├── useOhlcvHistory.ts   # GET /api/history + WS buffer merge + pan-left prepend
+│   ├── useCandleAggregator.ts
+│   ├── useChartInit.ts      # Chart + candle + volume series
+│   ├── useOrderBookFlash.ts # Price-level flash on DEPTH change
+│   └── useMediaQuery.ts     # `(min-width: 1280px)` for desktop vs mobile shell
+├── services/
+│   ├── orderSizing.ts       # Hold rounding, max qty, % presets
+│   ├── tradingGuards.ts     # isTradingLive, showDisconnectOverlay
+│   └── toastBus.ts          # emitToast / subscribeToasts (decoupled from React)
 ├── types/
-│   └── market.ts            # All WebSocket event interfaces
+│   └── market.ts              # WS events, ChartResolution, History API types
 ├── utils/
-│   ├── envEndpoints.ts      # API base + WS URL for dev vs Caddy production build; getDisplayTimeZone()
-│   ├── apiError.ts          # Extracts user-friendly messages from axios errors (incl. structured hold errors)
-│   └── logger.ts            # Namespaced coloured console loggers
-├── theme.ts                 # Centralised colour/font tokens
-├── App.tsx                  # Auth gate, root layout + WebSocket init
-└── main.tsx                 # ReactDOM.createRoot entry point
+│   ├── envEndpoints.ts      # API base, WS URL, display timezone helper
+│   ├── historyApi.ts        # fetchHistoryCandles → /api/history
+│   ├── chartAggregation.ts  # RESOLUTION_SECONDS, INITIAL_WINDOW, aggregateToCandles, UTC→local display
+│   ├── cumulativeDepth.ts   # Polygons for OrderDepthChart
+│   ├── apiError.ts          # formatApiError (structured hold / margin bodies)
+│   └── logger.ts
+├── theme.ts
+├── App.tsx                  # init(), WS connect (once), auth gate, ToastStack
+└── main.tsx
 ```
 
 ---
@@ -81,515 +100,259 @@ frontend/src/
 
 ### 3.1 Market Store (`marketStore.ts`)
 
-Owns the entire WebSocket connection lifecycle and all market data slices.
+Owns the WebSocket connection and all public market slices.
 
-**State shape:**
+**State shape** (unchanged fields in spirit):
 
-| Field | Type | Updated by |
-|---|---|---|
-| `status` | `ConnectionStatus` | WS open/close/error |
-| `lastTrade` | `TradeEvent \| null` | Every `TRADE` WS message (~80/sec) |
-| `depth` | `DepthEvent \| null` | Every `DEPTH` WS message |
-| `lastCanceled` | `CancelEvent \| null` | Every `CANCELED` WS message |
-| `lastFilled` | `FilledEvent \| null` | Every `FILLED` WS message |
-| `lastPortfolio` | `PortfolioEvent \| null` | Every `PORTFOLIO` WS message (per-user snapshot) |
-| `historyTrades` | `HistoryTradeEntry[] \| null` | One-time `HISTORY` frame on connect |
-| `error` | `string \| null` | WS errors / reconnect countdowns |
-| `testMode` | `boolean` | Env flag at startup |
+| Field | Updated by |
+|---|---|
+| `status` | `connecting` → `connected` / `error` / `disconnected` |
+| `lastTrade` | Each `TRADE` (~80/s live) |
+| `depth` | Each `DEPTH` message |
+| `lastCanceled` / `lastFilled` | WS events (order store subscribes) |
+| `lastPortfolio` | `PORTFOLIO` snapshots |
+| `historyTrades` | One-time `HISTORY` frame after connect |
+| `error` | Errors + reconnect countdown text |
+| `testMode` | `VITE_TEST_MODE === 'true'` at startup |
 
-**`connect()` action** — called from `App.tsx`'s `useEffect` when `accessToken` is set (or in test
-mode without login). Branches on `isTestMode()`:
+**`connect()`** — called **once** from `App.tsx` in a `useEffect` with **`[]` deps** (not tied to
+`accessToken`). The inline comment warns that putting `connect` in deps can tear down the socket
+during `CONNECTING` and stack backoff delays.
 
-- **Live mode** (`startLiveMode`): opens a `WebSocket`, wires all `onmessage`/`onerror`/`onclose`
-  handlers, implements exponential back-off reconnection (1s → 2s → 4s … capped at 30s).
-  Returns a cleanup function that closes the socket and cancels any pending retry timer.
+- **Live mode**: `WebSocket` to `getWebSocketMarketUrl()`, parses `MarketEvent`. Reconnect backoff:
+  **`BACKOFF_BASE_MS = 400`**, exponential, cap **`BACKOFF_MAX_MS = 5000`** (not 1s→30s).
+- **Test mode**: `setInterval` every **`TEST_TICK_MS = 150`** (~6.7 ticks/s), random-walk `TRADE` only.
 
-- **Test mode** (`startTestMode`): starts a `setInterval` emitting random-walk `TradeEvent`
-  objects at ~7 ticks/second. No real WebSocket involved.
+**Important:** The socket comes up **before login** as well — public tape and depth still flow on the
+login screen. Authenticated features use REST + JWT separately.
 
-**`subscribeWithSelector` middleware** is applied so the order store can subscribe to individual
-fields (`lastFilled`, `lastCanceled`) without firing on every state change.
+`subscribeWithSelector` wraps the store so other modules can subscribe to `lastFilled` / `lastCanceled`
+without reacting to every `lastTrade` update.
 
 ---
 
 ### 3.2 Order Store (`orderStore.ts`)
 
-Owns the user's order list and HTTP communication with the API gateway. The gateway derives the
-trading identity from the JWT (`Authorization: Bearer`); `placeOrder` does **not** send a
-client-generated `user_id` in the request body.
+**State:** `orders[]`, `placing`, `placeError`, actions `placeOrder`, `cancelOrder`, `fetchOrders`,
+internal `_syncFilled` / `_syncCanceled`.
 
-**Orders are persisted server-side** in Redis (`order:{order_id}` + `user_orders:{user_id}`).
-On login or session restore, `fetchOrders()` calls `GET /api/orders` and restores the full
-order list (up to 100 most recent, TTL 24h). This means orders survive page refreshes.
-
-**State shape:**
-
-| Field | Type | Description |
-|---|---|---|
-| `orders` | `MyOrder[]` | All user orders (restored from server + new this session) |
-| `placing` | `boolean` | True while the HTTP POST is in-flight |
-| `placeError` | `string \| null` | Last order placement error |
-
-**Order status lifecycle:**
-
-```
-pending  →  active  →  filled    (fully matched by engine)
-                    →  canceled  (user canceled or engine confirmed cancel)
-                    →  error     (HTTP placement failed)
-```
-
-**Module-level hot-path buffers (outside Zustand state):**
+**Module-level hot path (NOT in Zustand):**
 
 ```typescript
-const pendingFilledIds = new Set<string>();  // FILLED events received before HTTP 201
-const userOrderIds     = new Set<string>();  // all known order_ids (restored + new)
+const pendingFilledIds = new Set<string>();
+const userOrderIds     = new Set<string>();
 ```
 
-These live outside Zustand deliberately. Every FILLED event for a synthetic order (~80+/sec)
-hits `_syncFilled`. Without the `userOrderIds` gate, each call would clone the `orders` array
-and trigger a re-render for every subscribed component — even when nothing changed. With the gate:
+Synthetic **`FILLED`** events are ignored for UI work: `_syncFilled` always records **`pendingFilledIds`**,
+but skips mutating `orders` until **`userOrderIds.has(order_id)`** (user’s orders only).
 
-```
-synthetic FILLED → userOrderIds.has(id) → false → return (zero Zustand work)
-user FILLED      → userOrderIds.has(id) → true  → set() → re-render ✓
-```
+**Statuses:** `pending` | `active` | **`canceling`** | `filled` | `canceled` | `error`
 
-**Race condition: WebSocket beats HTTP**
+- **`canceling`**: HTTP `DELETE` accepted path; UI waits for WS **`CANCELED`** (no immediate
+  optimistic `canceled`). If **`CANCELED`** does not arrive within **`CANCEL_CONFIRM_TIMEOUT_MS`**
+  (15s), status rolls back to **`active`**, a toast fires, and **`fetchOrders()`** refreshes from the server.
+- On **logout**, **`pendingFilledIds`**, **`userOrderIds`**, and all cancel timers are cleared; **`orders`**
+  and **`placeError`** reset.
 
-The path from "engine processes order" to "FILLED arrives at browser" is:
-`engine → Redis PUBLISH → broadcaster → WebSocket`. This is often faster than the HTTP round-trip
-`browser → API gateway → HTTP 201 → browser` because the gateway RPUSHes to Redis first, then
-responds — so the engine can process and publish FILLED before the HTTP response travels back.
+**Race: FILLED before HTTP 201** — unchanged: `pendingFilledIds` + `userOrderIds.add` after response;
+order may be created as **`filled`** immediately.
 
-The fix is `pendingFilledIds`: `_syncFilled` always adds to this Set even if the order isn't in
-`orders` yet. When the HTTP 201 arrives and `placeOrder` adds the order to the store, it checks
-`pendingFilledIds.has(order_id)` and creates the order with `status: 'filled'` directly.
+**Toasts** (`emitToast` from `toastBus`): successful place (info/success), fill confirmation, cancel
+confirmation, cancel HTTP failure / timeout, etc. **`placeOrder`** does not toast the same text as
+`placeError` (form shows inline error).
 
-**Cross-store subscriptions** (wired at module import time):
-
-```typescript
-useMarketStore.subscribe(
-  (state) => state.lastFilled,
-  (lastFilled) => useOrderStore.getState()._syncFilled(lastFilled.order_id),
-);
-useMarketStore.subscribe(
-  (state) => state.lastCanceled,
-  (lastCanceled) => useOrderStore.getState()._syncCanceled(lastCanceled.order_id),
-);
-// On login/session restore: fetch persisted orders from server
-useAuthStore.subscribe((state) => {
-  if (state.accessToken) useOrderStore.getState().fetchOrders();
-});
-```
-
-These fire synchronously on each WebSocket message — no component or effect wiring needed.
+**Cross-store subscriptions** (module bottom): `lastFilled` → `_syncFilled`, `lastCanceled` →
+`_syncCanceled`; **`useAuthStore`** — on new token **`fetchOrders()`**, on logout clear state as above.
 
 ---
 
 ### 3.3 Auth Store (`authStore.ts`)
 
-Owns JWT access state and login lifecycle. The access token lives **only in JavaScript memory**
-(Zustand state), not `localStorage` — reduces exposure if untrusted script runs in the page (XSS).
+Access token in **JS memory** only; refresh via **httpOnly** cookie on `/auth/refresh`.
 
-**State shape:**
+**`init()`** on mount sets **`ready`** after refresh attempt → avoids login flash (`Restoring session…`).
 
-| Field | Type | Description |
-|---|---|---|
-| `accessToken` | `string \| null` | Short-lived JWT for `Authorization: Bearer` |
-| `userId` | `string \| null` | Subject id from token / login response |
-| `username` | `string \| null` | Display name after login |
-| `loggingIn` | `boolean` | True while `POST /auth/login` is in-flight |
-| `loginError` | `string \| null` | Last login failure message |
-| `ready` | `boolean` | Flips to `true` after the initial `refresh()` attempt on page load |
-
-**Actions:**
-
-| Action | Behaviour |
-|---|---|
-| `init()` | Called once on App mount. Tries `refresh()` via httpOnly cookie — restores session silently on page reload. Sets `ready = true` when done (success or failure). |
-| `login(username, password)` | `POST /auth/login` (credentials via cookie where applicable); stores token and profile on success |
-| `logout()` | Clears token and user fields |
-| `refresh()` | `POST /auth/refresh`; updates token (and decoded claims) on success |
-
-**Session restore**: On page load, `App.tsx` calls `init()` which attempts `refresh()`. While
-`ready` is `false`, a "Restoring session…" spinner is shown instead of the login page. This
-prevents the login form from flashing briefly before the refresh cookie is checked.
-
-**Axios interceptors** (defined at module level in `authStore.ts`, after the store — no React
-components involved):
-
-- **Request:** reads `useAuthStore.getState().accessToken` and sets `Authorization: Bearer <token>`
-  on every outgoing request when a token exists.
-- **Response:** on HTTP **401** for non-`/auth/*` URLs, retries the request once after `refresh()`;
-  if refresh fails or a second 401 occurs, calls `logout()`.
+**Axios interceptors:** `Authorization: Bearer` on requests; **401** on non-`/auth/*` → one **`refresh()`**
+retry, else **`logout()`**.
 
 ---
 
 ### 3.4 Portfolio Store (`portfolioStore.ts`)
 
-Owns the user's portfolio snapshot (cash, position, cost basis, realised P&L, reserved cash) and
-keeps it in sync with the backend.
+**`cash`**, **`held`**, **`position`**, **`avgCost`**, **`realizedPnl`**, **`loaded`**.
 
-**State shape:**
+**`fetchInitial()`** — `GET /auth/me`. **`_sync`** from **`PORTFOLIO`** when `user_id` matches.
 
-| Field | Type | Description |
-|---|---|---|
-| `cash` | `number` | Total account cash (after executed trades). **Initialised to `0`** — not the starting capital — so the UI never displays a stale `$100,000` before Redis is read. |
-| `held` | `number` | Cash reserved for open BUY LIMIT orders |
-| `position` | `number` | Signed position size |
-| `avgCost` | `number` | Average entry price |
-| `realizedPnl` | `number` | Realised P&L |
-| `loaded` | `boolean` | Flips to `true` after a successful `fetchInitial()` OR a `PORTFOLIO` WS update, OR when the initial fetch fails (balances then arrive via WebSocket). Until `true`, the widget shows `—` for all monetary values. |
+**`App.tsx`** imports **`./store/portfolioStore`** for side-effect subscriptions before render.
 
-**Available cash** = `cash - held`. Displayed in `PortfolioWidget` as "Available". When `held > 0`,
-a separate "Reserved" row is shown in amber.
+---
 
-**Actions:**
+### 3.5 Why Zustand (not Context / Redux)
 
-| Action | Behaviour |
+**Context** would re-render all consumers on high-frequency `lastTrade` updates.
+
+**Zustand:** per-field selectors (`useMarketStore(s => s.depth)`), `subscribeWithSelector` for
+cross-store glue without React, no Provider tree.
+
+---
+
+## 4. WebSocket & REST Data Paths
+
+**WebSocket** (`marketStore`): `HISTORY`, `TRADE`, `DEPTH`, `CANCELED`, `FILLED`, `PORTFOLIO`.
+
+**REST** (`utils/historyApi.ts`): **`GET /api/history?resolution=&start=&end=`** — public, no JWT.
+Used by **`useOhlcvHistory`** for initial window + pan-left prepend (`ChartResolution` matches backend:
+`1s` … `1h`).
+
+**Event types** — `src/types/market.ts` (`MarketEvent`, `HistoryApiResponse`, `OhlcvCandle`, etc.).
+
+---
+
+## 5. Layout & Responsive Shell
+
+**`TradingTerminalLayout`**: full-height column; **`TopBar`**; then **`TerminalGrid`**.
+
+- **`useMediaQuery('(min-width: 1280px)')`**: **desktop (xl+)** vs **mobile**.
+- **Desktop**: CSS grid — chart (large), right column order book + **OrderEntryForm**, bottom row
+  **PortfolioWidget** + **OpenOrdersList**. **`DisconnectOverlay`** when **`showDisconnectOverlay`**:
+  authenticated, not test mode, status **`disconnected`** or **`error`**.
+- **Mobile**: chart (fixed viewport height), **`MobileTradingPanels`** (horizontal snap: Book / Orders /
+  Portfolio), then **OrderEntryForm** full-width below.
+
+**`App`**: after auth, **`TradingTerminalLayout`** + **`ToastStack`** (fixed bottom-right).
+
+---
+
+## 6. Component & Hook Reference
+
+### CandlestickChart + `useOhlcvHistory` + `useCandleAggregator`
+
+- **Resolution buttons:** `1s` … `1h` (`ChartResolution`).
+- **`useOhlcvHistory(resolution)`**:
+  - Phase **`buffering`**: accumulates **`lastTrade`** (+ merges **`historyTrades`** when it arrives)
+    into **`wsBufferRef`**.
+  - Fetches **`INITIAL_WINDOW[resolution]`** seconds of REST candles (aligned with backend retention
+    in `chartAggregation.ts`).
+  - Merges **current open bucket** from WS trades (REST only has **finalized** bars from `candle_builder`).
+  - On REST failure: degrades to **`aggregateToCandles`** on buffer; **`canFetchOlder`** false.
+  - **`fetchOlder()`**: pan-left prepend; filters duplicate boundary timestamps for Lightweight Charts.
+- **`useChartInit`**: creates chart + candlestick + volume series.
+- **`useLayoutEffect`**: **`setData`** on candle/volume arrays; restores logical range after prepend;
+  reapplies in-progress candle from refs to avoid right-edge blank.
+- **`useEffect`**: **`series.update`** from **`useCandleAggregator`** (live tick).
+- **Pan-left**: subscribes to **`subscribeVisibleLogicalRangeChange`** — dedupes identical ranges
+  (live updates fire the callback ~80/s); ignores “full series visible” zoom-out to avoid bad prepend;
+  debounce + cooldown **`OLDER_FETCH_COOLDOWN_MS`**.
+
+**Time display:** **`utcSecondsToChartLocalDisplay`** so axis labels match local wall clock (see comment
+in `chartAggregation.ts`).
+
+### OrderBook + `useOrderBookFlash` + OrderDepthChart
+
+- Subscribes to **`depth`** and **`lastTrade`** (mid / last price for chart).
+- **`OrderDepthChart`**: cumulative depth SVG via **`buildCumulativeDepthPolygons`** (`cumulativeDepth.ts`).
+- Row **flash** CSS classes on price/qty changes (`useOrderBookFlash`).
+
+### OrderEntryForm
+
+- Subscribes to market **`status`**, **`testMode`**, **`lastTrade`**, order **`placing`** / **`placeError`** /
+  **`placeOrder`**.
+- **`isTradingLive`**: disables submit unless **`connected`** or test mode.
+- Uses **`orderSizing`** helpers for BUY clamp / % buttons; **`formatApiError`** for hold/margin 400s.
+
+### OpenOrdersList
+
+- Lists **`orders`** with time ( **`getDisplayTimeZone()`** from **`envEndpoints`** ), side, price / MKT,
+  qty, status badge (**`canceling`** shows label **`QUEUED`**).
+- **Cancel** button only when **`active`** or **`pending`** — hidden while **`canceling`** (engine confirm
+  pending).
+
+### TopBar
+
+- **`status`**, **`error`**, **`testMode`**, **`lastTrade`**, **`depth`** (spread %), **`VITE_SYMBOL`**,
+  **`logout`** when token present.
+
+### PortfolioWidget
+
+- Unrealised / total P&L gated on **`lastTrade?.price`** as mark (see existing logic — avoid fake P&L
+  when mark missing).
+
+### LoginPage
+
+- **`authStore`** login fields.
+
+### System
+
+- **`DisconnectOverlay`** — blocks interaction over terminal when socket down (authenticated live mode).
+- **`ToastStack`** — subscribes to **`toastBus`**, auto-dismiss ~4.2s.
+
+### Legacy **`OrderPanel`**
+
+- Vertical **OrderEntryForm** + **OpenOrdersList**; main shell uses the two components separately.
+
+---
+
+## 7. Services & Buses
+
+| Module | Role |
 |---|---|
-| `fetchInitial()` | `GET /auth/me` — seeds state from Redis-backed portfolio (Bearer from interceptor). On failure, sets `loaded = true` anyway; balances will arrive via `PORTFOLIO` WS event. |
-| `_sync(ev)` | Overwrites all numeric fields from a live `PortfolioEvent` |
-
-**Cross-store subscriptions** (module import time; `App.tsx` imports `./store/portfolioStore` so they
-wire before first render):
-
-- **`useMarketStore.subscribe`** on `lastPortfolio`: if `lastPortfolio.user_id` matches
-  `useAuthStore.getState().userId`, calls `_sync(lastPortfolio)`. Ignores events for other users.
-- **`useAuthStore.subscribe`** on `accessToken`: whenever the token is truthy (login or token
-  rotation), calls `fetchInitial()` so the widget reflects persisted Redis state.
-  On logout, all fields reset to `0` / `false`.
+| **`tradingGuards.ts`** | **`isTradingLive`**, **`showDisconnectOverlay`** |
+| **`toastBus.ts`** | **`emitToast`**, **`subscribeToasts`** — stores emit without importing React |
+| **`orderSizing.ts`** | `holdCostRounded`, `maxBuyQty`, `clampBuyLimitQty`, `qtyFromPercent`, etc. |
 
 ---
 
-### 3.5 Why Not Redux / Context
+## 8. Order Sizing (`orderSizing.ts`)
 
-**Context** was replaced because every state change (including `lastTrade` at 80/sec) re-rendered
-all consumers — `CandlestickChart`, `OrderBook`, `OrderPanel`, `TopBar` — simultaneously.
-
-**Redux** was skipped because the state is two simple, independent domains. Its action/reducer
-boilerplate provides no benefit here.
-
-**Zustand** wins because:
-- Selective subscriptions: `useMarketStore(s => s.depth)` only re-renders when `depth` changes
-- `subscribeWithSelector` enables cross-store wiring without any React component involvement
-- Module-level stores are singletons — no Provider wrapper in the tree
+Mirrors gateway hold rounding (**1e-4** USD notional) so the UI does not offer quantities the API will
+reject. Used from **OrderEntryForm**.
 
 ---
 
-## 4. WebSocket Event Pipeline
+## 9. Order Lifecycle & Race Handling
 
-All market data enters via a single WebSocket connection managed in `marketStore.ts`.
+**Place:** HTTP `POST /api/orders` vs fast WS **`FILLED`** — see §3.2 (`pendingFilledIds`).
 
-```
-Backend WebSocket (ws://localhost:8000/ws/market)
-         │
-         ▼
-ws.onmessage → JSON.parse(ev.data) as MarketEvent
-         │
-         ├── event == 'HISTORY'   → set({ historyTrades })   [once on connect]
-         ├── event == 'TRADE'     → set({ lastTrade })        [~80/sec]
-         ├── event == 'DEPTH'     → set({ depth })            [after every match]
-         ├── event == 'CANCELED'  → set({ lastCanceled })     [on cancel confirm]
-         ├── event == 'FILLED'    → set({ lastFilled })       [on order fill]
-         └── event == 'PORTFOLIO' → set({ lastPortfolio })    [per-user portfolio snapshot]
-```
+**Cancel:**
 
-**Event types** (`src/types/market.ts`):
-
-| Event | Payload fields | Consumer |
-|---|---|---|
-| `HISTORY` | `trades: HistoryTradeEntry[]` | `CandlestickChart` (seeds chart on connect) |
-| `TRADE` | `price`, `volume` | `CandlestickChart`, `OrderBook`, `TopBar` |
-| `DEPTH` | `bids: [price,qty][]`, `asks: [price,qty][]` | `OrderBook` |
-| `CANCELED` | `order_id` | `orderStore._syncCanceled` via subscription |
-| `FILLED` | `order_id` | `orderStore._syncFilled` via subscription |
-| `PORTFOLIO` | `user_id`, `cash`, `position`, `avg_cost`, `realized_pnl`, `held` | `portfolioStore._sync` via subscription (filtered by `userId`) |
-
-`PortfolioEvent` is the typed interface for `PORTFOLIO` messages.
+1. Status → **`canceling`**.
+2. **`DELETE /api/orders/:id`**.
+3. On HTTP error → revert to **`active`**, toast.
+4. On success → wait for WS **`CANCELED`**; **`_syncCanceled`** sets **`canceled`** and clears timer.
+5. Timeout → revert **`active`**, toast, **`fetchOrders()`**.
 
 ---
 
-## 5. Component Reference
+## 10. Logger Reference
 
-### 5.1 CandlestickChart
+`src/utils/logger.ts` — **`wsLog`**, **`orderLog`**, **`authLog`**, **`candleLog`**, **`chartLog`**, **`testLog`**.
 
-**Store subscriptions:** `lastTrade`, `historyTrades`
-
-**Internal state:** `intervalSec: 1 | 5`, `totalTrades: number`
-
-**`allTradesRef: useRef<HistoryTradeEntry[]>([])`** — persistent buffer of every raw trade seen
-this session (history seed + all live ticks). This is the source of truth for re-aggregation.
-
-**Four effects (in definition order, which matters for React's execution guarantee):**
-
-| # | Trigger | Action |
-|---|---|---|
-| Effect 1 | `historyTrades` changes | Seeds `allTradesRef` from the HISTORY frame |
-| Effect 2 | `lastTrade` changes | Appends each live tick to `allTradesRef` with `Date.now()/1000` |
-| Effect 3 | `historyTrades` or `intervalSec` changes | Calls `aggregateToCandles(allTradesRef.current, intervalSec)` → `series.setData()` |
-| Effect 4 | `candle` changes (from `useCandleAggregator`) | Calls `series.update(candle)` for the in-progress live candle |
-
-**Why Effect 1 before Effect 3?** React runs effects in definition order. When `historyTrades`
-changes both fire. Effect 1 must populate `allTradesRef` before Effect 3 reads it.
-
-**Why `allTradesRef` instead of just `historyTrades`?** `historyTrades` is a frozen snapshot set
-once on connect. Live trades arrive as `lastTrade` (single value, no history). Switching intervals
-would previously lose all live trades. `allTradesRef` grows continuously, so interval switches
-always re-aggregate the complete session.
-
-**Effect 2 — trade timestamp**: Uses `lastTrade.ts` (server-side UTC epoch seconds published by the
-engine) when present, falling back to `Date.now() / 1000`. This prevents chart gaps when the
-server clock differs slightly from the browser clock.
-
-**`useCandleAggregator` hook** — takes `lastTrade` and `intervalSec`, maintains a single
-in-progress candle. Buckets are computed on the server `ts` (fallback `Date.now()/1000`), then
-remapped via `utcSecondsToChartLocalDisplay()` so TradingView Lightweight Charts shows local-clock
-time labels rather than UTC:
-
-```
-bucketUtc   = Math.floor(tsSec / intervalSec) * intervalSec
-bucketTime  = utcSecondsToChartLocalDisplay(bucketUtc)   // re-encodes as local wall-clock
-```
-
-`utcSecondsToChartLocalDisplay` (in `src/utils/chartAggregation.ts`) re-encodes a real UTC epoch
-so the chart library prints the browser's local clock digits. Required because Lightweight Charts
-v5 treats `time` as UTC for its axis labels.
-
-Resets all state when `intervalSec` changes. Returns the current in-progress candle.
+**Debug** logs only if **`?debug`** in URL or **`VITE_LOG_DEBUG=true`**.
 
 ---
 
-### 5.2 OrderBook
+## 11. Environment Variables
 
-**Store subscriptions:** `depth`, `lastTrade`
+**`frontend/.env.prod`** is tracked in git and copied during the Caddy Docker build (**`FRONTEND_ENV=prod`**).
+The dev Compose service can set **`VITE_*`** inline in **`docker-compose.dev.yml`**. Optional gitignored
+**`frontend/.env`** for local overrides. Resolution in **`envEndpoints.ts`**.
 
-Renders a two-column grid of bid/ask price levels sourced directly from `DEPTH` events. `lastTrade`
-is used only for the mid-price display row — it does not affect the depth grid. Depth bars use
-percentage-width spans growing outward from the spread.
-
----
-
-### 5.3 OrderPanel
-
-**Store subscriptions (order store):** `orders`, `placing`, `placeError`, `placeOrder`, `cancelOrder`  
-**Store subscriptions (market store):** `lastTrade`
-
-`lastTrade` is used only for the "fill $current" price shortcut button.
-
-**Order status badge colors:**
-
-| Status | Color |
+| Variable | Purpose |
 |---|---|
-| `pending` | amber (connecting) |
-| `active` | green (connected) |
-| `filled` | accent (teal) |
-| `canceled` | muted grey |
-| `error` | red (disconnected) |
+| `VITE_WS_URL` | Explicit WS URL when set |
+| `VITE_API_URL` | REST base when set |
+| `VITE_SYMBOL` | Default symbol on orders |
+| `VITE_TEST_MODE` | Fake ticker, no real socket |
+| `VITE_LOG_DEBUG` | Verbose console |
+| `VITE_DISPLAY_TIMEZONE` | IANA TZ for displayed timestamps (optional) |
 
-**Cancel button** is shown only for `active` or `pending` orders. `filled` and `canceled` are
-terminal — no cancel button rendered.
-
-**`cancelOrder` flow:**
-1. Optimistic update → status `'canceled'`
-2. `DELETE /api/orders/:id` sent
-3. If HTTP fails → rollback to `'active'`
-4. If HTTP succeeds → engine queues the cancel; WS `CANCELED` event later confirms definitively
+**Production (Caddy):** leave **`VITE_API_URL`** and **`VITE_WS_URL` empty** for same-origin `/api`, `/auth`, and
+`ws(s)://<host>/ws/market`. Do **not** set **`VITE_API_URL=/`**. Root **`.dockerignore`** still excludes stray
+**`frontend/.env.local`** if present — **`Dockerfile.caddy`** runs **`rm -f .env.local`** before build.
 
 ---
 
-### 5.4 App / TopBar
+## See also
 
-**`App.tsx`** has no providers. It side-effect-imports `./store/portfolioStore` so cross-store
-subscriptions register at module load. **Authentication gate:** if there is no `accessToken` and
-the app is not in test mode, only `<LoginPage />` is rendered — no WebSocket. When `accessToken` is
-set (or test mode is on), `useEffect` calls `connect()` from `useMarketStore` and returns the
-disconnect cleanup on dependency change. Zustand stores are module singletons.
-
-**Layout:** `TradingTerminal` wraps `TopBar` and a two-column main area: chart (left), right column
-with **`PortfolioWidget`** above **`OrderBook`** above **`OrderPanel`**.
-
-**`TopBar`** subscribes to `status`, `lastTrade`, `error`, `testMode` from the market store, and
-`username` / `logout` from the auth store. When logged in, shows the username and a **Logout**
-button next to the connection status.
-
----
-
-### 5.5 LoginPage
-
-**Store subscriptions:** `loggingIn`, `loginError`, `login` from `authStore`.
-
-Renders a username/password form. Demo account hints (if present) guide quick testing. Submit
-calls `authStore.login(username, password)`; on success the parent `App` re-renders into
-`TradingTerminal`.
-
----
-
-### 5.6 PortfolioWidget
-
-**Store subscriptions:** `loaded`, `cash`, `held`, `position`, `avgCost`, `realizedPnl` from `portfolioStore`;
-`lastTrade` from `marketStore` (mark price).
-
-Displays **Cash**, **Available** (`cash - held`), **Reserved** (only if `held > 0`, amber colour),
-**Position**, **Avg Cost**, **Realised P&L**, **Unrealised P&L** (mark-to-market), and **Total P&L**.
-
-**`loaded` guard**: All monetary values display `—` until `portfolioStore.loaded` is `true`.
-This prevents showing a stale `$0` between page load and the first `GET /auth/me` response.
-
-**Mark price guard**: `markPrice` is `lastTrade?.price` — `undefined` until the first live `TRADE`
-event arrives (not defaulted to `0`). Using `0` as mark would calculate a huge fake unrealised loss
-on any open position. When `markPrice` is absent:
-- **Unrealised P&L** and **Total P&L** show `—` (muted colour) instead of a misleading value.
-- The **Mark** price header badge is hidden.
-
-Positive P&L values use the bull (green) colour; negative use the bear (red) colour.
-
----
-
-## 6. Order Sizing & Hold Alignment (`src/services/orderSizing.ts`)
-
-The gateway rounds hold cost as `round(price * qty, 4)` before comparing against `cash - held`.
-The frontend mirrors this exact rounding to avoid UI-shown quantities that the gateway would reject:
-
-| Helper | Purpose |
-|---|---|
-| `holdCostRounded(price, qty)` | `Math.round(price * qty * 10000) / 10000` — matches gateway hold formula |
-| `maxBuyQty(cash, held, price)` | Binary-search + guard loop to find the largest qty where `holdCostRounded ≤ available` |
-| `clampBuyLimitQty(cash, held, price, qty)` | Clamps a user-typed BUY LIMIT qty to the gateway-acceptable maximum; called in `OrderEntryForm` before submit |
-| `qtyFromPercent(...)` | Scales `maxBuyQty` / `maxSellQty` by a percentage preset (25/50/75/100%) with the same guard |
-
-**`apiError.ts`** — when the gateway returns a structured 400 body
-(`{message, cash, held, available, required_hold}`), the error formatter renders it as:
-`"Insufficient available cash for this order (available $90000.00, required hold $10000.0000)"`
-so the user sees exact figures in the order entry error bar.
-
-## 7. Order Lifecycle & Race Condition Handling
-
-```
-User clicks Submit
-       │
-       ▼
-placeOrder() starts
-  └── axios.post('/api/orders')  ──── await ────┐
-                                                 │
-       ┌─── WebSocket path (often faster) ───┐  │
-       │                                     │  │
-       │  Engine: RPUSH → BLPOP → match      │  │
-       │  → PUBLISH FILLED{order_id}         │  │
-       │  → WebSocket broadcaster            │  │
-       │  → browser onmessage                │  │
-       │  → set({ lastFilled })              │  │
-       │  → subscription fires               │  │
-       │  → _syncFilled(order_id)            │  │
-       │    pendingFilledIds.add(order_id)   │  │
-       │    userOrderIds.has → false → skip  │  │
-       └─────────────────────────────────────┘  │
-                                                 │ HTTP 201 arrives
-                                   placeOrder resumes
-                                   userOrderIds.add(order_id)
-                                   pendingFilledIds.has(order_id) → true
-                                   → order born as status:'filled'
-```
-
-If the HTTP response arrives first (Scenario B — no race condition):
-```
-placeOrder resumes → userOrderIds.add(id) → pendingFilledIds.has(id) → false
-→ order born as status:'active'
-→ FILLED WS event arrives later
-→ _syncFilled → userOrderIds.has(id) → true → set() → status:'filled'
-```
-
-Both scenarios result in the correct final state.
-
----
-
-## 8. Logger Reference
-
-All loggers are in `src/utils/logger.ts`. Debug logs are hidden unless `VITE_LOG_DEBUG=true` or
-`?debug` is in the URL. Info/warn/error always show.
-
-| Export | Namespace | Color | Used for |
-|---|---|---|---|
-| `wsLog` | `[WebSocket]` | Blue | WS connect, disconnect, all incoming events |
-| `orderLog` | `[Order]` | Orange | Order placement, fill, cancel lifecycle |
-| `authLog` | `[Auth]` | Gold | Auth/session debugging (import where needed) |
-| `candleLog` | `[Candle]` | Amber | Candle open/close/tick (debug only) |
-| `chartLog` | `[Chart]` | Teal | Chart init, setData calls, series updates |
-| `testLog` | `[TestMode]` | Purple | Test mode tick events |
-
-**Key logs to verify the FILLED pipeline:**
-
-```
-[WebSocket]  msg #N FILLED  order=<uuid>           ← engine published, frontend received
-[Order]      [WS→sub] FILLED for USER order <uuid> ← subscription matched user order
-[Order]      ✔ FILLED confirmed for order <uuid>   ← store updated, badge turns filled
-[Order]      [RACE] FILLED arrived before HTTP 201  ← race condition was handled
-```
-
----
-
-## 9. Environment Variables
-
-Defined in profile files:
-- local/dev: `frontend/.env.local` (Vite dev only — **not** copied into the Caddy Docker image)
-- deployment build: `frontend/.env.prod` (selected by `FRONTEND_ENV` in `Dockerfile.caddy`)
-- baseline template: `frontend/.env.example`
-
-Runtime resolution is implemented in **`src/utils/envEndpoints.ts`** and used by **`authStore`**,
-**`orderStore`**, **`portfolioStore`**, and **`marketStore`**.
-
-| Variable | Typical local (`.env.local`) | Purpose |
-|---|---|---|
-| `VITE_WS_URL` | `ws://localhost:8000/ws/market` | Explicit WebSocket URL when set |
-| `VITE_API_URL` | `http://localhost:8080` | REST base URL when set |
-| `VITE_SYMBOL` | `SYNTH` | Trading symbol sent in order payloads |
-| `VITE_TEST_MODE` | `false` | `true` disables WebSocket; uses fake ticker |
-| `VITE_LOG_DEBUG` | `false` | `true` enables debug-level logs in console |
-| `VITE_DISPLAY_TIMEZONE` | `Asia/Kolkata` (or empty) | IANA timezone for order/trade time labels in the UI (e.g. `America/New_York`). Empty or unset = browser local timezone. API timestamps remain UTC epoch; this only affects display. |
-
-### Production (Docker + Caddy on port 80)
-
-In **`frontend/.env.prod`**, leave **`VITE_API_URL`** and **`VITE_WS_URL` empty**:
-
-- **`getApiBaseUrl()`** — In production builds, empty or `/` becomes **no host**: requests use
-  same-origin paths **`/auth/...`** and **`/api/...`** through Caddy. In **dev** (`import.meta.env.DEV`),
-  empty falls back to `http://localhost:8080`.
-- **`getWebSocketMarketUrl()`** — In production, empty means **`ws://` or `wss://`** (from the page
-  scheme) **`//` + `window.location.host` + `/ws/market`**, so LAN IPs, domains, and HTTPS work without
-  rebuilding.
-
-**Never** set `VITE_API_URL=/` intending “root” — the stores concatenate `base + '/auth/login'`, which
-becomes **`//auth/login`** and the browser treats `auth` as a hostname.
-
-The repo **`.dockerignore`** excludes `frontend/.env*.local` from the image build context, and
-**`Dockerfile.caddy`** runs `rm -f .env.local ...` before `vite build` so Vite cannot merge a dev file
-over `.env.prod`.
-
-For domain + TLS and Grafana subpath notes, see [`../Deployment.md`](../Deployment.md).
-
----
-
-## 10. Running the Frontend
-
-**Local development (Docker Compose)**
-
-From the project root:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
-```
-
-Use `http://localhost/` as the primary app URL through Caddy.
-The dev override enables live backend reload and keeps local development Docker-first.
-
-**Full stack (Docker)**
-
-From the project root, the UI is shipped **inside the Caddy image** (there is no separate
-`frontend` service in `docker-compose.yml`):
-
-```bash
-docker compose up --build
-```
-
-Open **`http://localhost/`**. See the [root README](../Readme.md) for observability
-and [`../Deployment.md`](../Deployment.md) for `BACKEND_ENV_FILE` / `FRONTEND_ENV` overrides.
+- **[`Readme.md`](../Readme.md)** — env files, Docker quick start, observability stack, HTTPS
+- **[`backend/README.md`](../backend/README.md)** — API, WS protocol, Redis, `GET /api/history`

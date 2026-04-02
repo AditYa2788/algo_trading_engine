@@ -38,7 +38,7 @@ responsive layout, order lifecycle (including **`canceling`** and toasts), JWT a
 | Language | **TypeScript ~5.9** | `tsc -b` before production build |
 | Styling | **Tailwind CSS v4** | `@tailwindcss/vite` plugin |
 | State | **Zustand v5** + `subscribeWithSelector` | Narrow selectors + cross-store wiring |
-| Charting | **Lightweight Charts v5** | Candlesticks + volume histogram |
+| Charting | **Lightweight Charts v5** | Candlesticks + volume histogram; **technicalindicators** for SMA/EMA overlays |
 | HTTP | **axios** | Auth + orders (`fetch` used for **`/api/history`** in `historyApi.ts`) |
 | Package manager | **bun** (Docker dev image) or **npm** | `package.json` scripts use `vite` / `tsc` |
 
@@ -54,7 +54,9 @@ frontend/src/
 │   ├── authStore.ts         # JWT, axios interceptors, init/refresh
 │   └── portfolioStore.ts    # Portfolio + PORTFOLIO WS sync
 ├── components/
-│   ├── CandlestickChart.tsx # Chart + intervals + pan-left history
+│   ├── CandlestickChart.tsx # Chart + intervals + Studies (SMA/EMA) + pan-left history
+│   ├── chart/
+│   │   └── ChartIndicatorsMenu.tsx  # Add/tune/remove overlay indicators
 │   ├── OrderBook.tsx        # Depth ladder + flash + cumulative depth SVG
 │   ├── OrderDepthChart.tsx  # Cumulative bid/ask depth chart
 │   ├── OrderPanel.tsx       # Legacy stack (entry + open orders) — not used by main layout
@@ -72,7 +74,7 @@ frontend/src/
 │       └── DisconnectOverlay.tsx
 ├── hooks/
 │   ├── useOhlcvHistory.ts   # GET /api/history + WS buffer merge + pan-left prepend
-│   ├── useCandleAggregator.ts
+│   ├── useCandleAggregator.ts  # Live bar + closed-bar tail ref for indicator math
 │   ├── useChartInit.ts      # Chart + candle + volume series
 │   ├── useOrderBookFlash.ts # Price-level flash on DEPTH change
 │   └── useMediaQuery.ts     # `(min-width: 1280px)` for desktop vs mobile shell
@@ -85,6 +87,7 @@ frontend/src/
 ├── utils/
 │   ├── envEndpoints.ts      # API base, WS URL, display timezone helper
 │   ├── historyApi.ts        # fetchHistoryCandles → /api/history
+│   ├── chartIndicators.ts   # SMA/EMA overlays; merge REST + rolled closed + live bar
 │   ├── chartAggregation.ts  # RESOLUTION_SECONDS, INITIAL_WINDOW, aggregateToCandles, UTC→local display
 │   ├── cumulativeDepth.ts   # Polygons for OrderDepthChart
 │   ├── apiError.ts          # formatApiError (structured hold / margin bodies)
@@ -240,6 +243,11 @@ Used by **`useOhlcvHistory`** for initial window + pan-left prepend (`ChartResol
 - **`useLayoutEffect`**: **`setData`** on candle/volume arrays; restores logical range after prepend;
   reapplies in-progress candle from refs to avoid right-edge blank.
 - **`useEffect`**: **`series.update`** from **`useCandleAggregator`** (live tick).
+- **Overlays (SMA / EMA):** **`ChartIndicatorsMenu`** + **`LineSeries`** per active study; values from
+  **`chartIndicators.computeOverlayLine`**. REST **`candles`** do not grow on every bucket close (only
+  **`series.update`** does), so **`useCandleAggregator`** keeps **`closedBarsForIndicatorsRef`** (bars
+  finalized on interval roll) and **`mergeIndicatorCandles`** merges REST + that tail + the in-progress
+  bar before painting — otherwise moving averages flatten on the live chart.
 - **Pan-left**: subscribes to **`subscribeVisibleLogicalRangeChange`** — dedupes identical ranges
   (live updates fire the callback ~80/s); ignores “full series visible” zoom-out to avoid bad prepend;
   debounce + cooldown **`OLDER_FETCH_COOLDOWN_MS`**.

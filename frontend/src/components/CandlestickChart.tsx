@@ -1,4 +1,23 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { CandlestickData, HistogramData, LogicalRange, UTCTimestamp } from 'lightweight-charts';
+import { LineSeries, type IChartApi, type ISeriesApi } from 'lightweight-charts';
+import { theme } from '../theme';
+import { useMarketStore } from '../store/marketStore';
+import { useCandleAggregator } from '../hooks/useCandleAggregator';
+import { useChartInit } from '../hooks/useChartInit';
+import { useOhlcvHistory } from '../hooks/useOhlcvHistory';
+import { chartLog } from '../utils/logger';
+import {
+  type ActiveChartIndicator,
+  catalogEntryForKind,
+  clampIndicatorPeriod,
+  computeOverlayLine,
+  mergeIndicatorCandles,
+  newIndicatorId,
+  type IndicatorKind,
+} from '../utils/chartIndicators';
+import type { ChartResolution } from '../types/market';
+import { ChartIndicatorsMenu } from './chart/ChartIndicatorsMenu';
 
 /** Clock icon — compact interval control on small screens (Binance-style). */
 function IntervalClockIcon({ className }: { className?: string }) {
@@ -20,17 +39,67 @@ function IntervalClockIcon({ className }: { className?: string }) {
     </svg>
   );
 }
-import type { CandlestickData, HistogramData, LogicalRange, UTCTimestamp } from 'lightweight-charts';
-import { theme } from '../theme';
-import { useMarketStore } from '../store/marketStore';
-import { useCandleAggregator } from '../hooks/useCandleAggregator';
-import { useChartInit } from '../hooks/useChartInit';
-import { useOhlcvHistory } from '../hooks/useOhlcvHistory';
-import { chartLog } from '../utils/logger';
-import type { ChartResolution } from '../types/market';
 
 /** Pan-left /api/history: ignore spurious range events after a real request */
 const OLDER_FETCH_COOLDOWN_MS = 2500;
+
+const LINE_OVERLAY = {
+  priceLineVisible:         false,
+  lastValueVisible:         true,
+  crosshairMarkerVisible:   true,
+  lineWidth:                2 as const,
+};
+
+function syncIndicatorLineSeries(
+  chart: IChartApi,
+  map: Map<string, ISeriesApi<'Line'>>,
+  active: ActiveChartIndicator[],
+): void {
+  const next = new Set(active.map((a) => a.id));
+  for (const [id, api] of [...map.entries()]) {
+    if (!next.has(id)) {
+      chart.removeSeries(api);
+      map.delete(id);
+    }
+  }
+  for (const a of active) {
+    const def = catalogEntryForKind(a.kind);
+    if (!def) continue;
+    const title = `${def.shortLabel} ${a.period}`;
+    let api = map.get(a.id);
+    if (!api) {
+      api = chart.addSeries(LineSeries, {
+        ...LINE_OVERLAY,
+        color:   def.lineColor,
+        title,
+        visible: a.visible,
+      });
+      map.set(a.id, api);
+    } else {
+      api.applyOptions({
+        color:   def.lineColor,
+        title,
+        visible: a.visible,
+      });
+    }
+  }
+}
+
+function paintIndicatorLines(
+  map: Map<string, ISeriesApi<'Line'>>,
+  merged: CandlestickData<UTCTimestamp>[],
+  active: ActiveChartIndicator[],
+): void {
+  for (const a of active) {
+    const api = map.get(a.id);
+    if (!api) continue;
+    try {
+      api.setData(computeOverlayLine(merged, a.kind, a.period));
+    } catch {
+      /* invalid range */
+    }
+  }
+}
 
 const INTERVALS: { label: string; value: ChartResolution }[] = [
   { label: '1s',  value: '1s'  },
@@ -67,7 +136,9 @@ function CandlestickChartInner() {
   const lastTrade = useMarketStore((s) => s.lastTrade);
   const [resolution, setResolution] = useState<ChartResolution>('1s');
   const [intervalMenuOpen, setIntervalMenuOpen] = useState(false);
+  const [activeIndicators, setActiveIndicators] = useState<ActiveChartIndicator[]>([]);
   const intervalMenuRef = useRef<HTMLDivElement>(null);
+  const indicatorSeriesMapRef = useRef<Map<string, ISeriesApi<'Line'>>>(new Map());
 
   // ── Historical base data (REST + WS buffer merge) ─────────────────────────
   const {
@@ -75,16 +146,60 @@ function CandlestickChartInner() {
   } = useOhlcvHistory(resolution);
 
   // ── Live in-progress candle (ticks on every WS TRADE) ────────────────────
-  const { candle, volumeBar } = useCandleAggregator(lastTrade, resolution);
+  const { candle, volumeBar, closedBarsForIndicatorsRef } = useCandleAggregator(
+    lastTrade,
+    resolution,
+  );
 
   const containerRef = useRef<HTMLDivElement>(null);
   const { chartRef, seriesRef, volSeriesRef } = useChartInit(containerRef);
+
+  const addIndicator = useCallback((kind: IndicatorKind) => {
+    const def = catalogEntryForKind(kind);
+    setActiveIndicators((prev) => {
+      if (!def || prev.length >= 8) return prev;
+      return [
+        ...prev,
+        { id: newIndicatorId(), kind, period: def.defaultPeriod, visible: true },
+      ];
+    });
+  }, []);
+
+  const updateIndicatorPeriod = useCallback((id: string, period: number) => {
+    setActiveIndicators((prev) =>
+      prev.map((a) => {
+        if (a.id !== id) return a;
+        const def = catalogEntryForKind(a.kind);
+        return def ? { ...a, period: clampIndicatorPeriod(def, period) } : a;
+      }),
+    );
+  }, []);
+
+  const toggleIndicatorVisible = useCallback((id: string) => {
+    setActiveIndicators((prev) =>
+      prev.map((a) => (a.id === id ? { ...a, visible: !a.visible } : a)),
+    );
+  }, []);
+
+  const removeIndicator = useCallback((id: string) => {
+    setActiveIndicators((prev) => prev.filter((a) => a.id !== id));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      indicatorSeriesMapRef.current.clear();
+    };
+  }, []);
 
   // Shadow refs so the setData effect doesn't re-run on every live tick
   const candleRef    = useRef(candle);
   const volumeBarRef = useRef(volumeBar);
   useEffect(() => { candleRef.current    = candle;    }, [candle]);
   useEffect(() => { volumeBarRef.current = volumeBar; }, [volumeBar]);
+
+  /** Latest in-progress bar for layout effect (refs avoid stale closure without re-running on every tick). */
+  const latestCandleForLayoutRef = useRef<CandlestickData<UTCTimestamp> | null>(null);
+  latestCandleForLayoutRef.current = candle;
 
   // Debounce guard for fetchOlder — prevents firing multiple times while the
   // time scale is still animating to the left edge.
@@ -108,9 +223,12 @@ function CandlestickChartInner() {
   // useLayoutEffect: setData resets the time scale; restoring logical range in the same
   // frame avoids a blank flash before paint (especially with 1s / large arrays).
   useLayoutEffect(() => {
-    if (!isReady || !seriesRef.current || !volSeriesRef.current) return;
+    if (!isReady || !seriesRef.current || !volSeriesRef.current || !chartRef.current) {
+      return;
+    }
 
     const chart = chartRef.current;
+    syncIndicatorLineSeries(chart, indicatorSeriesMapRef.current, activeIndicators);
     let oldCount = prevCandleCountRef.current;
     if (candles.length < oldCount) {
       oldCount = 0;
@@ -135,6 +253,13 @@ function CandlestickChartInner() {
       try { volSeriesRef.current.update(volumeBarRef.current as HistogramData<UTCTimestamp>); } catch { /* same */ }
     }
 
+    const mergedHist = mergeIndicatorCandles(
+      candles as CandlestickData<UTCTimestamp>[],
+      closedBarsForIndicatorsRef.current,
+      latestCandleForLayoutRef.current,
+    );
+    paintIndicatorLines(indicatorSeriesMapRef.current, mergedHist, activeIndicators);
+
     if (chart && logicalBefore && prepended > 0) {
       const len = candles.length;
       const from = logicalBefore.from + prepended;
@@ -151,19 +276,27 @@ function CandlestickChartInner() {
     prevCandleCountRef.current = candles.length;
   // candles/volumes reference changes on ready + every pan-left prepend
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isReady, candles, volumes, seriesRef, volSeriesRef, chartRef]);
+  }, [isReady, candles, volumes, activeIndicators, seriesRef, volSeriesRef, chartRef]);
 
   // ── Effect 2: Push each live tick to the chart ────────────────────────────
   useEffect(() => {
-    if (!isReady || !seriesRef.current || !volSeriesRef.current || !candle || !volumeBar) return;
+    if (!isReady || !seriesRef.current || !volSeriesRef.current || !candle || !volumeBar) {
+      return;
+    }
     try {
       seriesRef.current.update(candle as CandlestickData<UTCTimestamp>);
       volSeriesRef.current.update(volumeBar as HistogramData<UTCTimestamp>);
+      const mergedLive = mergeIndicatorCandles(
+        candles as CandlestickData<UTCTimestamp>[],
+        closedBarsForIndicatorsRef.current,
+        candle,
+      );
+      paintIndicatorLines(indicatorSeriesMapRef.current, mergedLive, activeIndicators);
       chartLog.debug(`tick C=${candle.close} V=${volumeBar.value}`);
     } catch (err) {
       chartLog.error('series.update failed', err);
     }
-  }, [isReady, candle, volumeBar, seriesRef, volSeriesRef]);
+  }, [isReady, candle, volumeBar, candles, activeIndicators, seriesRef, volSeriesRef]);
 
   // ── Effect 3: Subscribe to time-scale scroll for pan-left fetch ───────────
   useEffect(() => {
@@ -326,6 +459,20 @@ function CandlestickChartInner() {
             );
           })}
         </div>
+
+        <div
+          className="ml-1 flex items-center border-l pl-2 sm:ml-2 sm:pl-3"
+          style={{ borderColor: theme.border }}
+        >
+          <ChartIndicatorsMenu
+            activeIndicators={activeIndicators}
+            onAdd={addIndicator}
+            onUpdatePeriod={updateIndicatorPeriod}
+            onToggleVisible={toggleIndicatorVisible}
+            onRemove={removeIndicator}
+          />
+        </div>
+
         {isFetchingOlder && (
           <span className="ml-1 font-mono text-[10px] sm:ml-2 sm:text-xs" style={{ color: theme.text.muted }}>
             loading…

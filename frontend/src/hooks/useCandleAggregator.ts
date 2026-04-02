@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { CandlestickData, UTCTimestamp } from 'lightweight-charts';
 import type { ChartResolution, TradeEvent } from '../types/market';
 import { candleLog } from '../utils/logger';
@@ -15,9 +15,14 @@ export type VolumeBar = {
   color: string;
 };
 
+/** Max closed buckets kept for indicator math (rest history comes from REST). */
+const INDICATOR_CLOSED_CAP = 12_000;
+
 export type CandleAggResult = {
   candle:    CandlestickData<UTCTimestamp> | null;
   volumeBar: VolumeBar | null;
+  /** Bars finalized on bucket roll since mount — merge with REST for SMA/EMA (ref, not state). */
+  closedBarsForIndicatorsRef: RefObject<CandlestickData<UTCTimestamp>[]>;
 };
 
 export function useCandleAggregator(
@@ -28,6 +33,7 @@ export function useCandleAggregator(
   const currentRef     = useRef<CandlestickData<UTCTimestamp> | null>(null);
   const volumeRef      = useRef<number>(0);
   const candleCountRef = useRef(0);
+  const closedBarsForIndicatorsRef = useRef<CandlestickData<UTCTimestamp>[]>([]);
 
   const [displayCandle, setDisplayCandle] =
     useState<CandlestickData<UTCTimestamp> | null>(null);
@@ -38,6 +44,7 @@ export function useCandleAggregator(
     currentRef.current   = null;
     volumeRef.current    = 0;
     candleCountRef.current = 0;
+    closedBarsForIndicatorsRef.current = [];
     setDisplayCandle(null);
     setDisplayVolume(null);
   }, [resolution]);
@@ -58,6 +65,12 @@ export function useCandleAggregator(
           `Candle #${candleCountRef.current} closed`,
           `O=${c.open}  H=${c.high}  L=${c.low}  C=${c.close}  V=${volumeRef.current}`,
         );
+        closedBarsForIndicatorsRef.current.push({ ...c });
+        if (closedBarsForIndicatorsRef.current.length > INDICATOR_CLOSED_CAP) {
+          closedBarsForIndicatorsRef.current = closedBarsForIndicatorsRef.current.slice(
+            -Math.floor(INDICATOR_CLOSED_CAP / 2),
+          );
+        }
       }
 
       candleCountRef.current += 1;
@@ -98,5 +111,5 @@ export function useCandleAggregator(
     });
   }, [lastTrade, intervalSec]);
 
-  return { candle: displayCandle, volumeBar: displayVolume };
+  return { candle: displayCandle, volumeBar: displayVolume, closedBarsForIndicatorsRef };
 }

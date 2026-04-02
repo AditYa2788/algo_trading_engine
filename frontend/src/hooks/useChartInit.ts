@@ -5,8 +5,8 @@
  *  1. Add the series inside the useEffect below using chart.addSeries(...).
  *  2. Add a matching ref above (e.g. maSeriesRef).
  *  3. Include the ref in the return object.
- *  4. In CandlestickChart.tsx, call setData/update on the new ref just like
- *     seriesRef and volSeriesRef are handled in Effects 1 and 2.
+ *  4. Overlay line series (indicators) are added/removed dynamically from
+ *     CandlestickChart via chart.addSeries(LineSeries) — not created here.
  *
  * Volume is overlaid in the bottom band of the same pane (same pattern as
  * Binance/TradingView): main series + separate overlay price scale with
@@ -30,8 +30,8 @@ import { BULL_VOL } from '../utils/chartAggregation';
 const VOL_STRIP_RATIO = 0.24;
 
 export type ChartRefs = {
-  chartRef:    React.RefObject<IChartApi | null>;
-  seriesRef:   React.RefObject<ISeriesApi<'Candlestick'> | null>;
+  chartRef:     React.RefObject<IChartApi | null>;
+  seriesRef:    React.RefObject<ISeriesApi<'Candlestick'> | null>;
   volSeriesRef: React.RefObject<ISeriesApi<'Histogram'> | null>;
 };
 
@@ -39,7 +39,6 @@ export function useChartInit(containerRef: RefObject<HTMLDivElement | null>): Ch
   const chartRef     = useRef<IChartApi | null>(null);
   const seriesRef    = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
-
   useEffect(() => {
     if (!containerRef.current) return;
 

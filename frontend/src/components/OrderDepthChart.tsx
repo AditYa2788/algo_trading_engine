@@ -9,9 +9,11 @@ type Props = {
   bids:       [number, number][];
   asks:       [number, number][];
   lastPrice:  number | null;
+  /** Merged onto root (e.g. responsive borders when chart sits below the ladder on mobile). */
+  className?: string;
 };
 
-export const OrderDepthChart = memo(function OrderDepthChart({ bids, asks, lastPrice }: Props) {
+export const OrderDepthChart = memo(function OrderDepthChart({ bids, asks, lastPrice, className }: Props) {
   const { bidPath, askPath, midX, lastPriceX } = useMemo(
     () => buildCumulativeDepthPolygons(bids, asks, VB_W, VB_H, lastPrice),
     [bids, asks, lastPrice],
@@ -21,7 +23,7 @@ export const OrderDepthChart = memo(function OrderDepthChart({ bids, asks, lastP
 
   return (
     <div
-      className="shrink-0 px-3 py-2 border-b"
+      className={`shrink-0 px-3 py-2 border-b ${className ?? ''}`}
       style={{ borderColor: theme.border, backgroundColor: theme.bg.secondary }}
     >
       <div className="flex items-center justify-between mb-1.5">

@@ -84,3 +84,12 @@ body {
 .ob-flash-ask-down {
   animation: ob-flash-ask-down 0.38s ease-out;
 }
+
+/* Horizontal panel carousel (mobile) */
+.scrollbar-hide {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}

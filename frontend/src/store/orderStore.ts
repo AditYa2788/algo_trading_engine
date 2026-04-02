@@ -219,8 +219,8 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     } catch (err) {
       const msg = formatApiError(err);
       orderLog.error(`Place order failed: ${msg}`);
+      // Inline only in OrderEntryForm — avoid duplicating the same text as a toast.
       set({ placeError: msg });
-      emitToast(msg, 'error');
       return false;
     } finally {
       set({ placing: false });

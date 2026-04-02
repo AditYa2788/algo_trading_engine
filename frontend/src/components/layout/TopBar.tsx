@@ -64,14 +64,21 @@ export function TopBar() {
     >
       <div className="flex items-center justify-between px-3 sm:px-4 h-10 gap-2">
         <div className="flex items-center gap-2 shrink-0 min-w-0">
+          <img
+            src="/logo.svg"
+            alt=""
+            width={32}
+            height={32}
+            className="h-7 w-7 shrink-0 md:h-8 md:w-8"
+          />
           <span
-            className="font-bold text-xs sm:text-sm tracking-widest uppercase font-ui"
+            className="hidden font-bold text-xs tracking-widest uppercase font-ui md:inline md:text-sm"
             style={{ color: theme.accent }}
           >
             Synthetic-Bull
           </span>
           <span
-            className="text-[10px] px-1 py-0.5 rounded hidden sm:inline font-ui"
+            className="hidden text-[10px] px-1 py-0.5 font-ui md:inline md:rounded"
             style={{ backgroundColor: theme.bg.tertiary, color: theme.text.muted }}
           >
             v0

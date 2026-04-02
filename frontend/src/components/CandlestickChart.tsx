@@ -134,10 +134,13 @@ function CandlestickChartInner() {
 
       {/* Toolbar */}
       <div
-        className="flex items-center gap-1 px-3 py-1.5 shrink-0 border-b"
+        className="flex flex-wrap items-center gap-0.5 px-2 py-1 shrink-0 border-b sm:gap-1 sm:px-3 sm:py-1.5"
         style={{ backgroundColor: theme.bg.secondary, borderColor: theme.border }}
       >
-        <span className="text-xs font-mono mr-2" style={{ color: theme.text.muted }}>
+        <span
+          className="mr-1 font-mono text-[10px] sm:mr-2 sm:text-xs"
+          style={{ color: theme.text.muted }}
+        >
           Interval
         </span>
         {INTERVALS.map(({ label, value }) => {
@@ -146,7 +149,7 @@ function CandlestickChartInner() {
             <button
               key={value}
               onClick={() => setResolution(value)}
-              className="text-xs font-mono px-2 py-0.5 rounded transition-colors"
+              className="rounded px-1.5 py-px font-mono text-[10px] transition-colors sm:px-2 sm:py-0.5 sm:text-xs"
               style={{
                 backgroundColor: active ? theme.accent : theme.bg.tertiary,
                 color:           active ? theme.bg.primary : theme.text.secondary,
@@ -159,12 +162,12 @@ function CandlestickChartInner() {
           );
         })}
         {isFetchingOlder && (
-          <span className="ml-2 text-xs font-mono" style={{ color: theme.text.muted }}>
+          <span className="ml-1 font-mono text-[10px] sm:ml-2 sm:text-xs" style={{ color: theme.text.muted }}>
             loading…
           </span>
         )}
         {hasData && (
-          <span className="ml-auto text-xs font-mono" style={{ color: theme.text.muted }}>
+          <span className="ml-auto hidden font-mono text-[10px] sm:inline sm:text-xs" style={{ color: theme.text.muted }}>
             {candles.length} candles
           </span>
         )}

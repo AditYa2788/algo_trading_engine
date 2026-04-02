@@ -30,6 +30,22 @@ export const theme = {
     disconnected: '#f6465d',
   },
   accent: '#58a6ff',
+  /**
+   * Pixel sizes for dense trading UI (order entry, etc.).
+   * Use with `fontSize` in styles or `text-[length]` in Tailwind via shared values.
+   */
+  font: {
+    order: {
+      title:    12,
+      label:    11,
+      input:    12,
+      hint:     10,
+      buttonSm: 11,
+      button:   13,
+      /** Collapsed Buy/Sell bar */
+      bar:      12,
+    },
+  },
 } as const;
 
 export type Theme = typeof theme;

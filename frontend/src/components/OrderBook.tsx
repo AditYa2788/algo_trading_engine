@@ -103,7 +103,7 @@ function OrderBookInner() {
   const lastTrade = useMarketStore((s) => s.lastTrade);
   const flashes   = useOrderBookFlash(depth);
 
-  const { asks, bids, maxQty, spreadPct, noData } = useMemo(() => {
+  const { asks, bids, maxQty, noData } = useMemo(() => {
     const a = depth
       ? [...depth.asks].sort((x, y) => x[0] - y[0]).slice(0, MAX_LEVELS)
       : [];
@@ -111,12 +111,7 @@ function OrderBookInner() {
       ? [...depth.bids].sort((x, y) => y[0] - x[0]).slice(0, MAX_LEVELS)
       : [];
     const mq = Math.max(...a.map(([, q]) => q), ...b.map(([, q]) => q), 1);
-    const spread = a.length && b.length ? a[0][0] - b[0][0] : null;
-    const sp =
-      spread !== null && b.length && b[0][0] > 0
-        ? ((spread / b[0][0]) * 100).toFixed(3)
-        : null;
-    return { asks: a, bids: b, maxQty: mq, spreadPct: sp, noData: !depth };
+    return { asks: a, bids: b, maxQty: mq, noData: !depth };
   }, [depth]);
 
   const symbol = import.meta.env.VITE_SYMBOL ?? 'SYNTH';
@@ -127,17 +122,17 @@ function OrderBookInner() {
       style={{ backgroundColor: theme.bg.secondary }}
     >
       <div
-        className="flex items-center justify-between px-3 py-2.5 shrink-0 border-b"
+        className="flex shrink-0 items-center justify-between border-b px-2 py-2 sm:px-3 sm:py-2.5"
         style={{ borderColor: theme.border }}
       >
         <span
-          className="text-[11px] font-semibold tracking-wide uppercase font-ui"
+          className="font-ui text-[10px] font-semibold uppercase tracking-wide sm:text-[11px]"
           style={{ color: theme.text.secondary }}
         >
           Order book
         </span>
         <span
-          className="font-mono text-[10px] tabular-nums px-2 py-0.5 rounded"
+          className="rounded px-1.5 py-px font-mono text-[9px] tabular-nums sm:px-2 sm:py-0.5 sm:text-[10px]"
           style={{
             color:      theme.text.muted,
             backgroundColor: theme.bg.tertiary,
@@ -148,113 +143,100 @@ function OrderBookInner() {
         </span>
       </div>
 
-      <div
-        className="grid grid-cols-2 gap-3 px-3 py-2.5 shrink-0 border-b"
-        style={{ borderColor: theme.border, backgroundColor: theme.bg.primary }}
-      >
-        <div>
-          <div className="text-[10px] font-mono uppercase tracking-wide mb-0.5" style={{ color: theme.text.muted }}>
-            Last
-          </div>
+      {/* Mobile (< xl): bid/ask ladder first, depth curves below. Desktop: depth on top (Binance-style desktop). */}
+      <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
+        <div className="order-1 flex min-h-0 flex-1 flex-col overflow-hidden xl:order-2">
           <div
-            className="font-mono text-base font-bold tabular-nums leading-tight"
-            style={{ color: theme.text.primary }}
+            className="grid grid-cols-2 shrink-0 border-b"
+            style={{ borderColor: theme.border, backgroundColor: theme.bg.tertiary }}
           >
-            {lastTrade ? `$${lastTrade.price.toFixed(2)}` : '—'}
+            <div
+              className="flex flex-col gap-1 px-2.5 py-2 border-r"
+              style={{ borderColor: theme.border }}
+            >
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: theme.trade.bid }}
+                />
+                <span className="text-[10px] font-semibold font-mono uppercase tracking-wider" style={{ color: theme.trade.bid }}>
+                  Bids
+                </span>
+              </div>
+              <div className="flex justify-between text-[9px] font-mono tracking-wide" style={{ color: theme.text.muted }}>
+                <span>Size</span>
+                <span>Price</span>
+              </div>
+            </div>
+            <div className="flex flex-col gap-1 px-2.5 py-2">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: theme.trade.ask }}
+                />
+                <span className="text-[10px] font-semibold font-mono uppercase tracking-wider" style={{ color: theme.trade.ask }}>
+                  Asks
+                </span>
+              </div>
+              <div className="flex justify-between text-[9px] font-mono tracking-wide" style={{ color: theme.text.muted }}>
+                <span>Price</span>
+                <span>Size</span>
+              </div>
+            </div>
           </div>
+
+          {noData ? (
+            <div className="flex min-h-[80px] flex-1 items-center justify-center px-4">
+              <p className="text-center text-[11px] font-mono leading-relaxed" style={{ color: theme.text.muted }}>
+                Waiting for depth…
+              </p>
+            </div>
+          ) : (
+            <div className="grid min-h-0 flex-1 grid-cols-2">
+              <div
+                className="min-h-0 overflow-y-auto border-r"
+                style={{ borderColor: theme.border }}
+              >
+                {bids.map(([price, qty]) => {
+                  const rk = `b-${price}`;
+                  return (
+                    <BidRow
+                      key={rk}
+                      price={price}
+                      qty={qty}
+                      maxQty={maxQty}
+                      flash={flashes.get(rk)}
+                    />
+                  );
+                })}
+              </div>
+              <div className="min-h-0 overflow-y-auto">
+                {asks.map(([price, qty]) => {
+                  const rk = `a-${price}`;
+                  return (
+                    <AskRow
+                      key={rk}
+                      price={price}
+                      qty={qty}
+                      maxQty={maxQty}
+                      flash={flashes.get(rk)}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
-        <div className="text-right flex flex-col justify-end">
-          <div className="text-[10px] font-mono uppercase tracking-wide mb-0.5" style={{ color: theme.text.muted }}>
-            Spread
-          </div>
-          <div className="font-mono text-sm tabular-nums" style={{ color: theme.text.secondary }}>
-            {spreadPct !== null ? `${spreadPct}%` : '—'}
-          </div>
+
+        <div className="order-2 shrink-0 xl:order-1">
+          <OrderDepthChart
+            bids={bids}
+            asks={asks}
+            lastPrice={lastTrade?.price ?? null}
+            className="border-t border-b-0 xl:border-t-0 xl:border-b"
+          />
         </div>
       </div>
-
-      <OrderDepthChart bids={bids} asks={asks} lastPrice={lastTrade?.price ?? null} />
-
-      <div
-        className="grid grid-cols-2 shrink-0 border-b"
-        style={{ borderColor: theme.border, backgroundColor: theme.bg.tertiary }}
-      >
-        <div
-          className="flex flex-col gap-1 px-2.5 py-2 border-r"
-          style={{ borderColor: theme.border }}
-        >
-          <div className="flex items-center gap-1.5">
-            <span
-              className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: theme.trade.bid }}
-            />
-            <span className="text-[10px] font-semibold font-mono uppercase tracking-wider" style={{ color: theme.trade.bid }}>
-              Bids
-            </span>
-          </div>
-          <div className="flex justify-between text-[9px] font-mono tracking-wide" style={{ color: theme.text.muted }}>
-            <span>Size</span>
-            <span>Price</span>
-          </div>
-        </div>
-        <div className="flex flex-col gap-1 px-2.5 py-2">
-          <div className="flex items-center gap-1.5">
-            <span
-              className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: theme.trade.ask }}
-            />
-            <span className="text-[10px] font-semibold font-mono uppercase tracking-wider" style={{ color: theme.trade.ask }}>
-              Asks
-            </span>
-          </div>
-          <div className="flex justify-between text-[9px] font-mono tracking-wide" style={{ color: theme.text.muted }}>
-            <span>Price</span>
-            <span>Size</span>
-          </div>
-        </div>
-      </div>
-
-      {noData ? (
-        <div className="flex-1 min-h-[80px] flex items-center justify-center px-4">
-          <p className="text-center text-[11px] font-mono leading-relaxed" style={{ color: theme.text.muted }}>
-            Waiting for depth…
-          </p>
-        </div>
-      ) : (
-        <div className="flex-1 min-h-0 grid grid-cols-2">
-          <div
-            className="overflow-y-auto min-h-0 border-r"
-            style={{ borderColor: theme.border }}
-          >
-            {bids.map(([price, qty]) => {
-              const rk = `b-${price}`;
-              return (
-                <BidRow
-                  key={rk}
-                  price={price}
-                  qty={qty}
-                  maxQty={maxQty}
-                  flash={flashes.get(rk)}
-                />
-              );
-            })}
-          </div>
-          <div className="overflow-y-auto min-h-0">
-            {asks.map(([price, qty]) => {
-              const rk = `a-${price}`;
-              return (
-                <AskRow
-                  key={rk}
-                  price={price}
-                  qty={qty}
-                  maxQty={maxQty}
-                  flash={flashes.get(rk)}
-                />
-              );
-            })}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

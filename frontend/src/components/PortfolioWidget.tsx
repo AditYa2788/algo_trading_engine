@@ -56,17 +56,17 @@ function PortfolioWidgetInner() {
   return (
     <div className="flex flex-col" style={{ backgroundColor: theme.bg.secondary }}>
       <div
-        className="flex items-center justify-between px-3 py-1.5 border-b"
+        className="flex items-center justify-between px-2 py-1.5 border-b sm:px-3"
         style={{ borderColor: theme.border }}
       >
         <span
-          className="text-xs font-mono font-semibold tracking-wider uppercase"
+          className="font-mono text-[11px] font-semibold uppercase tracking-wider sm:text-xs"
           style={{ color: theme.text.secondary }}
         >
           Portfolio
         </span>
         {hasMark && markPrice !== undefined && (
-          <span className="text-xs font-mono" style={{ color: theme.text.muted }}>
+          <span className="font-mono text-[10px] sm:text-xs" style={{ color: theme.text.muted }}>
             Mark ${fmt(markPrice)}
           </span>
         )}
@@ -76,14 +76,14 @@ function PortfolioWidgetInner() {
         {rows.map((r) => (
           <div
             key={r.label}
-            className="flex items-center justify-between gap-2 px-3 py-1 border-b min-w-0"
+            className="flex min-w-0 items-center justify-between gap-2 border-b px-2 py-1 sm:px-3"
             style={{ borderColor: theme.border }}
           >
-            <span className="text-[10px] sm:text-xs font-mono shrink-0" style={{ color: theme.text.muted }}>
+            <span className="shrink-0 font-mono text-[10px] sm:text-xs" style={{ color: theme.text.muted }}>
               {r.label}
             </span>
             <span
-              className="text-[10px] sm:text-xs font-mono font-semibold tabular-nums truncate"
+              className="truncate font-mono text-[10px] font-semibold tabular-nums sm:text-xs"
               style={{ color: r.color }}
             >
               {r.value}

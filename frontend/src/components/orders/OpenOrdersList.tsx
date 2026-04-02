@@ -47,7 +47,7 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
 
   return (
     <div
-      className="flex items-center gap-1.5 px-2 py-1.5 border-b text-[11px] font-mono tabular-nums"
+      className="flex items-center gap-1 border-b px-2 py-1.5 font-mono text-[10px] tabular-nums sm:gap-1.5 sm:text-[11px]"
       style={{ borderColor: theme.border }}
     >
       <span
@@ -92,7 +92,7 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
 function OrderHeaders() {
   return (
     <div
-      className="flex items-center gap-1.5 px-2 py-1 shrink-0 border-b text-[10px] font-mono tabular-nums"
+      className="flex shrink-0 items-center gap-1 border-b px-2 py-1 font-mono text-[9px] tabular-nums sm:gap-1.5 sm:text-[10px]"
       style={{ borderColor: theme.border, color: theme.text.muted }}
     >
       <span className="shrink-0 min-w-[5.5rem] whitespace-nowrap">Time</span>
@@ -115,16 +115,16 @@ function OpenOrdersListInner() {
       style={{ backgroundColor: theme.bg.secondary }}
     >
       <div
-        className="flex items-center justify-between px-3 py-1.5 shrink-0 border-b"
+        className="flex shrink-0 items-center justify-between border-b px-2 py-1.5 sm:px-3"
         style={{ borderColor: theme.border }}
       >
         <span
-          className="text-xs font-mono font-semibold uppercase tracking-wider font-ui"
+          className="font-mono text-[11px] font-semibold uppercase tracking-wider font-ui sm:text-xs"
           style={{ color: theme.text.secondary }}
         >
           Open orders
         </span>
-        <span className="text-xs font-mono tabular-nums" style={{ color: theme.text.muted }}>
+        <span className="font-mono text-[10px] tabular-nums sm:text-xs" style={{ color: theme.text.muted }}>
           {orders.length}
         </span>
       </div>

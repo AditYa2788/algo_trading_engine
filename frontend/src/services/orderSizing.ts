@@ -1,9 +1,7 @@
 /**
- * Pure helpers for order quantity presets (% of buying power or sellable size).
+ * Pure helpers for order quantity vs. gateway cash hold (BUY LIMIT).
  * BUY hold cost must match api_gateway: round(price * qty, 4) <= cash - held.
  */
-
-export type OrderSide = 'BUY' | 'SELL';
 
 /** Same as gateway `round(order.price * order.qty, 4)` for LIMIT hold. */
 export function holdCostRounded(pricePerUnit: number, qty: number): number {
@@ -47,41 +45,6 @@ function floorQtySafe(pricePerUnit: number, avail: number, qty: number): number 
     guard += 1;
   }
   return Math.max(0, q);
-}
-
-/** Max SELL qty is absolute position when long; extend later for short rules. */
-export function maxSellQty(position: number): number {
-  return Math.max(0, Math.abs(position));
-}
-
-/**
- * Quantity for `percent` (0–100) of max exposure.
- * BUY needs a positive `pricePerUnit` (limit price or last mark for market estimate).
- */
-export function qtyFromPercent(params: {
-  side: OrderSide;
-  percent: number;
-  cash: number;
-  held: number;
-  position: number;
-  pricePerUnit: number | null;
-}): number {
-  const p = Math.min(100, Math.max(0, params.percent)) / 100;
-  if (params.side === 'BUY') {
-    const price = params.pricePerUnit;
-    if (!price || price <= 0) return 0;
-    const maxQ = maxBuyQty(params.cash, params.held, price);
-    let q = Math.floor(maxQ * p * 1e6) / 1e6;
-    const avail = availableCash(params.cash, params.held);
-    let guard = 0;
-    while (q > 0 && holdCostRounded(price, q) > avail && guard < 20) {
-      q = Math.floor((q - 1e-7) * 1e6) / 1e6;
-      guard += 1;
-    }
-    return Math.max(0, q);
-  }
-  const maxQ = maxSellQty(params.position);
-  return Math.floor(maxQ * p * 1e6) / 1e6;
 }
 
 /**

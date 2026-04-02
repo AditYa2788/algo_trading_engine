@@ -215,7 +215,7 @@ class OrderBook:
         logging.info(f">>> ORDER FILLED: {order_id} (user={order.get('user_id', 'N/A')}) <<<")
 
     def cancel_order(self, order_id):
-        """O(1) Lazy Deletion."""
+        """O(1) Lazy Deletion. Uses order['qty'] (remaining size), so partial fills are respected."""
         if order_id in self.order_map:
             order = self.order_map[order_id]
             order['status'] = "CANCELED"

@@ -14,7 +14,26 @@ const SYMBOL  = import.meta.env.VITE_SYMBOL  ?? 'SYNTH';
 
 export type OrderSide   = 'BUY' | 'SELL';
 export type OrderType   = 'LIMIT' | 'MARKET';
-export type OrderStatus = 'pending' | 'active' | 'filled' | 'canceled' | 'error';
+export type OrderStatus =
+  | 'pending'
+  | 'active'
+  | 'canceling' // DELETE queued; wait for WS CANCELED (no optimistic cancel)
+  | 'filled'
+  | 'canceled'
+  | 'error';
+
+/** After HTTP cancel succeeds, how long to wait for WS CANCELED before reverting to active. */
+const CANCEL_CONFIRM_TIMEOUT_MS = 15_000;
+
+const cancelConfirmTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearCancelTimeout(order_id: string) {
+  const t = cancelConfirmTimeouts.get(order_id);
+  if (t !== undefined) {
+    clearTimeout(t);
+    cancelConfirmTimeouts.delete(order_id);
+  }
+}
 
 export interface MyOrder {
   order_id:  string;
@@ -99,14 +118,19 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     const before = get().orders;
     const inStore = before.some((o) => o.order_id === order_id);
     if (inStore) {
-      const wasActive = before.some((o) => o.order_id === order_id && o.status === 'active');
+      clearCancelTimeout(order_id);
+      const wasOpen = before.some(
+        (o) =>
+          o.order_id === order_id &&
+          (o.status === 'active' || o.status === 'pending' || o.status === 'canceling'),
+      );
       orderLog.info(`FILLED confirmed for order ${order_id} — status → filled`);
       set((s) => ({
         orders: s.orders.map((o) =>
           o.order_id === order_id ? { ...o, status: 'filled' } : o,
         ),
       }));
-      if (wasActive) emitToast(`Order ${order_id.slice(0, 8)}… filled`, 'success');
+      if (wasOpen) emitToast(`Order ${order_id.slice(0, 8)}… filled`, 'success');
     } else {
       orderLog.info(`FILLED buffered for order ${order_id} — HTTP 201 not yet received`);
     }
@@ -118,9 +142,11 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     const before = get().orders;
     const inStore = before.some((o) => o.order_id === order_id);
     if (inStore) {
+      clearCancelTimeout(order_id);
       const wasOpen = before.some(
         (o) =>
-          o.order_id === order_id && (o.status === 'active' || o.status === 'pending'),
+          o.order_id === order_id &&
+          (o.status === 'active' || o.status === 'pending' || o.status === 'canceling'),
       );
       orderLog.info(`CANCELED confirmed for order ${order_id} — status → canceled`);
       set((s) => ({
@@ -202,25 +228,45 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   },
 
   cancelOrder: async (order_id: string) => {
-    orderLog.info(`Canceling ${order_id} (optimistic)`);
+    orderLog.info(`Canceling ${order_id} — queued until WS CANCELED`);
 
     set((s) => ({
       orders: s.orders.map((o) =>
-        o.order_id === order_id ? { ...o, status: 'canceled' } : o,
+        o.order_id === order_id && (o.status === 'active' || o.status === 'pending')
+          ? { ...o, status: 'canceling' }
+          : o,
       ),
     }));
 
-    try {
-      await axios.delete(`${API_URL}/api/orders/${order_id}`);
-      orderLog.info(`Cancel queued at gateway for ${order_id}`);
-    } catch (err) {
-      const reason = formatApiError(err);
-      orderLog.warn(`Cancel HTTP failed for ${order_id} (${reason}) — rolling back`);
-      emitToast(`Cancel failed: ${reason}`, 'error');
-
+    clearCancelTimeout(order_id);
+    const timeoutId = setTimeout(() => {
+      cancelConfirmTimeouts.delete(order_id);
+      const cur = get().orders.find((o) => o.order_id === order_id);
+      if (cur?.status !== 'canceling') return;
+      orderLog.warn(`CANCELED not received within ${CANCEL_CONFIRM_TIMEOUT_MS}ms for ${order_id}`);
+      emitToast(`Cancel not confirmed — check order status`, 'error');
       set((s) => ({
         orders: s.orders.map((o) =>
-          o.order_id === order_id && o.status === 'canceled'
+          o.order_id === order_id && o.status === 'canceling'
+            ? { ...o, status: 'active' }
+            : o,
+        ),
+      }));
+      void get().fetchOrders();
+    }, CANCEL_CONFIRM_TIMEOUT_MS);
+    cancelConfirmTimeouts.set(order_id, timeoutId);
+
+    try {
+      await axios.delete(`${API_URL}/api/orders/${order_id}`);
+      orderLog.info(`Cancel request accepted at gateway for ${order_id} — awaiting CANCELED`);
+    } catch (err) {
+      clearCancelTimeout(order_id);
+      const reason = formatApiError(err);
+      orderLog.warn(`Cancel HTTP failed for ${order_id} (${reason})`);
+      emitToast(`Cancel failed: ${reason}`, 'error');
+      set((s) => ({
+        orders: s.orders.map((o) =>
+          o.order_id === order_id && o.status === 'canceling'
             ? { ...o, status: 'active' }
             : o,
         ),
@@ -260,6 +306,8 @@ useAuthStore.subscribe((state) => {
   if (!token) {
     pendingFilledIds.clear();
     userOrderIds.clear();
+    cancelConfirmTimeouts.forEach((t) => clearTimeout(t));
+    cancelConfirmTimeouts.clear();
     useOrderStore.setState({ orders: [], placeError: null });
     prevAuthToken = null;
     return;

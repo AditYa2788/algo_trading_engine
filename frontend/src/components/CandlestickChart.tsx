@@ -130,7 +130,7 @@ function CandlestickChartInner() {
   const hasData = isReady && candles.length > 0;
 
   return (
-    <div className="flex flex-col w-full h-full">
+    <div className="flex flex-col w-full h-full min-h-0">
 
       {/* Toolbar */}
       <div
@@ -171,7 +171,7 @@ function CandlestickChartInner() {
       </div>
 
       {/* Chart canvas */}
-      <div ref={containerRef} className="flex-1 relative">
+      <div ref={containerRef} className="flex-1 relative min-h-0 min-w-0">
         {!isReady && <LoadingOverlay />}
         {isReady && !hasData && <NoDataOverlay />}
       </div>

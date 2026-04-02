@@ -6,7 +6,11 @@
  *  2. Add a matching ref above (e.g. maSeriesRef).
  *  3. Include the ref in the return object.
  *  4. In CandlestickChart.tsx, call setData/update on the new ref just like
- *     seriesRef and volSeriesRef are handled in Effects 3 and 4.
+ *     seriesRef and volSeriesRef are handled in Effects 1 and 2.
+ *
+ * Volume is overlaid in the bottom band of the same pane (same pattern as
+ * Binance/TradingView): main series + separate overlay price scale with
+ * complementary scaleMargins so both stacks align.
  */
 
 import { useEffect, useRef, type RefObject } from 'react';
@@ -21,6 +25,9 @@ import {
 import { theme } from '../theme';
 import { chartLog } from '../utils/logger';
 import { BULL_VOL } from '../utils/chartAggregation';
+
+/** Bottom fraction of the pane for volume bars; main + volume margins must sum consistently. */
+const VOL_STRIP_RATIO = 0.24;
 
 export type ChartRefs = {
   chartRef:    React.RefObject<IChartApi | null>;
@@ -60,10 +67,16 @@ export function useChartInit(containerRef: RefObject<HTMLDivElement | null>): Ch
         timeVisible:    true,
         secondsVisible: true,
       },
-      rightPriceScale: { borderColor: theme.border },
+      // Main (OHLC) scale: leave the bottom strip empty so volume draws there only.
+      rightPriceScale: {
+        borderColor: theme.border,
+        scaleMargins: {
+          top:    0.05,
+          bottom: VOL_STRIP_RATIO,
+        },
+      },
     });
 
-    // ── Candlestick series ─────────────────────────────────────────────────
     const series = chart.addSeries(CandlestickSeries, {
       upColor:         theme.chart.bull,
       downColor:       theme.chart.bear,
@@ -73,19 +86,22 @@ export function useChartInit(containerRef: RefObject<HTMLDivElement | null>): Ch
       wickDownColor:   theme.chart.wickBear,
     });
 
-    // ── Volume histogram ───────────────────────────────────────────────────
-    // Rendered in the bottom 22% of the chart pane on a separate price scale
-    // so it never occludes the candle price axis.
     const volSeries = chart.addSeries(HistogramSeries, {
       priceFormat:  { type: 'volume' },
       priceScaleId: 'volume',
       color:        BULL_VOL,
-    });
-    chart.priceScale('volume').applyOptions({
-      scaleMargins: { top: 0.78, bottom: 0 },
+      base:         0,
     });
 
-    // ── Assign refs ────────────────────────────────────────────────────────
+    chart.priceScale('volume').applyOptions({
+      scaleMargins: {
+        top:    1 - VOL_STRIP_RATIO,
+        bottom: 0,
+      },
+      // No extra vertical rule between price and volume (typical exchange UI).
+      borderVisible: false,
+    });
+
     chartRef.current     = chart;
     seriesRef.current    = series;
     volSeriesRef.current = volSeries;

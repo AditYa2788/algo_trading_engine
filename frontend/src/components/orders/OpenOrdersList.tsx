@@ -12,12 +12,18 @@ const TIME_OPTS: Intl.DateTimeFormatOptions = {
 };
 
 const STATUS_COLOR: Record<OrderStatus, string> = {
-  pending:  theme.status.connecting,
-  active:   theme.status.connected,
-  filled:   theme.accent,
-  canceled: theme.text.muted,
-  error:    theme.status.disconnected,
+  pending:   theme.status.connecting,
+  active:    theme.status.connected,
+  canceling: theme.status.connecting,
+  filled:    theme.accent,
+  canceled:  theme.text.muted,
+  error:     theme.status.disconnected,
 };
+
+function statusBadgeLabel(status: OrderStatus): string {
+  if (status === 'canceling') return 'QUEUED';
+  return status.toUpperCase();
+}
 
 function StatusBadge({ status }: { status: OrderStatus }) {
   return (
@@ -29,7 +35,7 @@ function StatusBadge({ status }: { status: OrderStatus }) {
         border:          `1px solid ${STATUS_COLOR[status]}40`,
       }}
     >
-      {status.toUpperCase()}
+      {statusBadgeLabel(status)}
     </span>
   );
 }

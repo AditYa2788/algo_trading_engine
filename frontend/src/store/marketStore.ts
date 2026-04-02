@@ -72,23 +72,24 @@ function startLiveMode(set: SetMarket): () => void {
 
       try {
         const payload = JSON.parse(ev.data) as MarketEvent;
+        const evName = payload.event;
 
-        if (payload.event === 'TRADE') {
+        if (evName === 'TRADE') {
           wsLog.debug(`msg #${msgCount} TRADE`, `price=$${payload.price}`, `vol=${payload.volume}`);
           set({ lastTrade: payload });
-        } else if (payload.event === 'DEPTH') {
+        } else if (evName === 'DEPTH') {
           wsLog.debug(`msg #${msgCount} DEPTH`, `bids=${payload.bids.length}`, `asks=${payload.asks.length}`);
           set({ depth: payload });
-        } else if (payload.event === 'CANCELED') {
+        } else if (evName === 'CANCELED') {
           wsLog.info(`msg #${msgCount} CANCELED order=${payload.order_id}`);
           set({ lastCanceled: payload });
-        } else if (payload.event === 'FILLED') {
+        } else if (evName === 'FILLED') {
           wsLog.info(`msg #${msgCount} FILLED  order=${payload.order_id}`);
           set({ lastFilled: payload });
-        } else if (payload.event === 'PORTFOLIO') {
+        } else if (evName === 'PORTFOLIO') {
           wsLog.debug(`msg #${msgCount} PORTFOLIO user=${payload.user_id}`);
           set({ lastPortfolio: payload });
-        } else if (payload.event === 'HISTORY') {
+        } else if (evName === 'HISTORY') {
           wsLog.info(`Received HISTORY frame: ${payload.trades.length} trades`);
           set({ historyTrades: payload.trades });
         } else {

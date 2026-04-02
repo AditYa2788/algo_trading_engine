@@ -27,18 +27,20 @@
     },
     {
       "datasource": { "type": "loki", "uid": "nextbull-loki" },
-      "description": "Log lines emitted per second, broken down by service.",
+      "description": "Average JSON log **lines per minute** per service (Loki `rate([5m]) × 60`). Decimals are normal — e.g. 2.4 means ~2.4 lines/min.",
       "fieldConfig": {
         "defaults": {
           "color": { "mode": "palette-classic" },
           "custom": {
+            "axisLabel": "Lines per minute",
             "drawStyle": "bars",
             "fillOpacity": 60,
             "lineWidth": 1,
             "showPoints": "never",
             "stacking": { "group": "A", "mode": "normal" }
           },
-          "unit": "short"
+          "decimals": 1,
+          "unit": "suffix:lines/min"
         },
         "overrides": []
       },
@@ -50,28 +52,32 @@
       "targets": [
         {
           "datasource": { "type": "loki", "uid": "nextbull-loki" },
-          "expr": "sum by (service) (rate({service=~\"$service\"}[$__rate_interval]))",
+          "editorMode": "code",
+          "expr": "sum by (service) (rate({service=~\"gateway|engine|generator|portfolio|broadcaster\"}[5m])) * 60",
           "legendFormat": "{{service}}",
+          "queryType": "range",
           "refId": "A"
         }
       ],
-      "title": "Log rate by service",
+      "title": "JSON log volume by service (lines/min)",
       "type": "timeseries"
     },
     {
       "datasource": { "type": "loki", "uid": "nextbull-loki" },
-      "description": "Rate of ERROR and WARNING log lines per service.",
+      "description": "Average **ERROR / WARNING** JSON log **lines per minute** (Loki `rate([5m]) × 60`). Often zero when nothing is wrong.",
       "fieldConfig": {
         "defaults": {
           "color": { "mode": "palette-classic" },
           "custom": {
+            "axisLabel": "Lines per minute",
             "drawStyle": "bars",
             "fillOpacity": 60,
             "lineWidth": 1,
             "showPoints": "never",
             "stacking": { "group": "A", "mode": "normal" }
           },
-          "unit": "short"
+          "decimals": 1,
+          "unit": "suffix:lines/min"
         },
         "overrides": [
           {
@@ -92,25 +98,37 @@
       "targets": [
         {
           "datasource": { "type": "loki", "uid": "nextbull-loki" },
-          "expr": "sum by (service, level) (rate({service=~\"$service\", level=~\"ERROR|WARNING\"}[$__rate_interval]))",
+          "editorMode": "code",
+          "expr": "sum by (service, level) (rate({service=~\"gateway|engine|generator|portfolio|broadcaster\", level=~\"ERROR|WARNING\"}[5m])) * 60",
           "legendFormat": "{{service}} / {{level}}",
+          "queryType": "range",
           "refId": "A"
         }
       ],
-      "title": "Error & Warning rate by service",
+      "title": "Error & Warning volume (lines/min)",
       "type": "timeseries"
     },
     {
       "collapsed": false,
       "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 },
       "id": 4,
-      "title": "Service Log Explorer  (structured JSON — filter by service & level)",
+      "title": "Service logs  (one panel per microservice)",
       "type": "row"
     },
     {
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 10 },
+      "id": 8,
+      "options": {
+        "mode": "markdown",
+        "content": "### Structured logs per service\n\nEach panel below shows **only JSON application logs** (Promtail extracts `message` and sets `service` / `level`). **Level** filters those panels.\n\n**Time range:** This dashboard defaults to **Last 7 days**. Caddy, Redis, Pushgateway, and similar services log **mostly at container startup**, so **Last 1 hour** often shows *No data* there even when Loki is healthy. Use **Portfolio** structured panel for ongoing portfolio JSON logs.\n\n**Promtail** is not listed: compose config **drops** Promtail’s own container so it cannot tail itself (avoids a feedback loop).\n\nFurther down, **Infrastructure** and **Application (raw)** panels show **full Docker stdout/stderr** per container."
+      },
+      "title": "How to use this dashboard",
+      "type": "text"
+    },
+    {
       "datasource": { "type": "loki", "uid": "nextbull-loki" },
-      "description": "Logs from Python services. Use the Service and Level variables above to filter. Each line shows the human-readable message extracted from the JSON payload.",
-      "gridPos": { "h": 22, "w": 24, "x": 0, "y": 10 },
+      "description": "Structured JSON logs for the API gateway (message body). Uvicorn access lines appear under **Gateway (raw)** below.",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 18 },
       "id": 5,
       "options": {
         "dedupStrategy": "none",
@@ -125,25 +143,139 @@
       "targets": [
         {
           "datasource": { "type": "loki", "uid": "nextbull-loki" },
-          "expr": "{service=~\"$service\", level=~\"$level\"}",
+          "editorMode": "code",
+          "expr": "{service=\"gateway\", level=~\"$level\"}",
           "legendFormat": "",
+          "queryType": "range",
           "refId": "A"
         }
       ],
-      "title": "Service logs",
+      "title": "Gateway",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Matching engine structured logs.",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 28 },
+      "id": 9,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{service=\"engine\", level=~\"$level\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Engine",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Market generator structured logs.",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 38 },
+      "id": 10,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{service=\"generator\", level=~\"$level\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Generator",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Portfolio JSON logs (subscribe / lifecycle). Mostly quiet until restarts or errors; use Last 7 days or widen range if empty.",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 48 },
+      "id": 11,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{service=\"portfolio\", level=~\"$level\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Portfolio",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "WebSocket broadcaster structured logs.",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 58 },
+      "id": 12,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{service=\"broadcaster\", level=~\"$level\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Broadcaster",
       "type": "logs"
     },
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 32 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 68 },
       "id": 6,
-      "title": "All Container Logs  (includes infrastructure — redis, caddy, prometheus, …)",
+      "title": "Infrastructure & observability (raw Docker logs, one panel each)",
       "type": "row"
     },
     {
       "datasource": { "type": "loki", "uid": "nextbull-loki" },
-      "description": "Raw log stream from every container. Infrastructure services (redis, caddy, etc.) emit plain text so no level/service labels are available here.",
-      "gridPos": { "h": 18, "w": 24, "x": 0, "y": 33 },
+      "description": "Edge reverse proxy. Logs mainly at startup/reload; widen time range if empty.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 69 },
       "id": 7,
       "options": {
         "dedupStrategy": "none",
@@ -158,12 +290,329 @@
       "targets": [
         {
           "datasource": { "type": "loki", "uid": "nextbull-loki" },
-          "expr": "{container=~\"$container\"}",
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_caddy\"}",
           "legendFormat": "",
+          "queryType": "range",
           "refId": "A"
         }
       ],
-      "title": "All container logs",
+      "title": "Caddy (raw)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Redis: usually one startup warning, then silence unless issues. Widen time range if empty.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 77 },
+      "id": 13,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_redis\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Redis (raw)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Loki log store.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 85 },
+      "id": 14,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_loki\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Loki (raw)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Redis Prometheus exporter.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 93 },
+      "id": 16,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_redis_exporter\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Redis exporter (raw)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Prometheus server logs.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 101 },
+      "id": 17,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_prometheus\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Prometheus (raw)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Pushgateway: a few lines at startup only unless errors. Widen time range if empty.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 109 },
+      "id": 18,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_pushgateway\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Pushgateway (raw)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Grafana server logs.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 117 },
+      "id": 19,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_grafana\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Grafana (raw)",
+      "type": "logs"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 125 },
+      "id": 26,
+      "title": "Application containers (raw stdout/stderr — Uvicorn, watchfiles, …)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Full Docker output for the API gateway (includes Uvicorn access logs). JSON app lines also appear in the Gateway panel above.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 126 },
+      "id": 21,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_gateway\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Gateway (raw)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Full Docker output for the matching engine (watchfiles banner, JSON lines, etc.).",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 134 },
+      "id": 22,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_engine\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Engine (raw)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Full Docker output for the market generator.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 142 },
+      "id": 23,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_generator\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Generator (raw)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Full Docker output for the portfolio service.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 150 },
+      "id": 24,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_portfolio\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Portfolio (raw)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "nextbull-loki" },
+      "description": "Full Docker output for the WebSocket broadcaster (uvicorn).",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 158 },
+      "id": 25,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "nextbull-loki" },
+          "editorMode": "code",
+          "expr": "{container=\"nextbull_broadcaster\"}",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Broadcaster (raw)",
       "type": "logs"
     }
   ],
@@ -171,21 +620,6 @@
   "tags": ["logs", "loki"],
   "templating": {
     "list": [
-      {
-        "current": { "selected": true, "text": "All", "value": "$__all" },
-        "datasource": { "type": "loki", "uid": "nextbull-loki" },
-        "definition": "label_values(service)",
-        "hide": 0,
-        "includeAll": true,
-        "multi": true,
-        "name": "service",
-        "label": "Service",
-        "query": "label_values(service)",
-        "refresh": 2,
-        "sort": 1,
-        "type": "query",
-        "allValue": ".*"
-      },
       {
         "current": { "selected": true, "text": "All", "value": "$__all" },
         "hide": 0,
@@ -203,26 +637,14 @@
         "query": "DEBUG,INFO,WARNING,ERROR,CRITICAL",
         "type": "custom",
         "allValue": ".*"
-      },
-      {
-        "current": { "selected": true, "text": "All", "value": "$__all" },
-        "datasource": { "type": "loki", "uid": "nextbull-loki" },
-        "definition": "label_values(container)",
-        "hide": 0,
-        "includeAll": true,
-        "multi": true,
-        "name": "container",
-        "label": "Container",
-        "query": "label_values(container)",
-        "refresh": 2,
-        "sort": 1,
-        "type": "query",
-        "allValue": "nextbull_.*"
       }
     ]
   },
-  "time": { "from": "now-1h", "to": "now" },
-  "timepicker": {},
+  "time": { "from": "now-7d", "to": "now" },
+  "timepicker": {
+    "refresh_intervals": ["5s", "10s", "30s", "1m", "5m", "15m", "30m", "1h", "2h", "1d"],
+    "time_options": ["5m", "15m", "1h", "6h", "12h", "24h", "2d", "7d", "30d"]
+  },
   "timezone": "browser",
   "title": "Synthetic Bull — Logs",
   "uid": "nextbull-logs",

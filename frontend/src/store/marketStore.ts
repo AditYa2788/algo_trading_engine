@@ -9,6 +9,7 @@ import type {
   MarketEvent,
   PortfolioEvent,
   TradeEvent,
+  TradeTakerSide,
 } from '../types/market';
 import { getWebSocketMarketUrl } from '../utils/envEndpoints';
 import { wsLog, testLog } from '../utils/logger';
@@ -160,10 +161,13 @@ function startTestMode(set: SetMarket): () => void {
     price = Math.max(1, price + delta);
     tick++;
 
+    const taker_side: TradeTakerSide = tick % 2 === 0 ? 'BUY' : 'SELL';
     const trade: TradeEvent = {
-      event:  'TRADE',
-      price:  Math.round(price * 100) / 100,
-      volume: Math.floor(Math.random() * 50) + 1,
+      event:       'TRADE',
+      price:       Math.round(price * 100) / 100,
+      volume:      Math.floor(Math.random() * 50) + 1,
+      taker_side,
+      ts:          Date.now() / 1000,
     };
 
     testLog.debug(`tick #${tick}`, `price=$${trade.price}`, `vol=${trade.volume}`);

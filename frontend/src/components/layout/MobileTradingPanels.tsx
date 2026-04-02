@@ -2,12 +2,14 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { OrderBook } from '../OrderBook';
 import { OpenOrdersList } from '../orders/OpenOrdersList';
 import { PortfolioWidget } from '../PortfolioWidget';
+import { TradeTape } from '../TradeTape';
 import { theme } from '../../theme';
 
 const TABS = [
-  { id: 'book', label: 'Order book' },
-  { id: 'orders', label: 'Trades' },
-  { id: 'portfolio', label: 'Portfolio' },
+  { id: 'book', label: 'Book' },
+  { id: 'tape', label: 'Trades' },
+  { id: 'orders', label: 'Orders' },
+  { id: 'portfolio', label: 'Port.' },
 ] as const;
 
 function MobileTradingPanelsInner() {
@@ -89,7 +91,13 @@ function MobileTradingPanelsInner() {
         </section>
         <section
           className="flex h-full min-h-0 w-full min-w-full shrink-0 snap-start snap-always flex-col overflow-hidden"
-          aria-label="Trades"
+          aria-label="Time and sales tape"
+        >
+          <TradeTape />
+        </section>
+        <section
+          className="flex h-full min-h-0 w-full min-w-full shrink-0 snap-start snap-always flex-col overflow-hidden"
+          aria-label="Open orders"
         >
           <OpenOrdersList />
         </section>

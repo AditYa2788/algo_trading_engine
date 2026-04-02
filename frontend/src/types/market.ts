@@ -1,3 +1,6 @@
+/** Aggressor side for tape coloring (engine: taker on the match). */
+export type TradeTakerSide = 'BUY' | 'SELL';
+
 export interface TradeEvent {
   event: 'TRADE';
   price: number;
@@ -5,6 +8,7 @@ export interface TradeEvent {
   buyer_id?: string;
   seller_id?: string;
   ts?: number;
+  taker_side?: TradeTakerSide;
 }
 
 export interface DepthEvent {
@@ -23,6 +27,7 @@ export interface HistoryTradeEntry {
   price: number;
   volume: number;
   ts: number;
+  taker_side?: TradeTakerSide;
 }
 
 export interface HistoryEvent {

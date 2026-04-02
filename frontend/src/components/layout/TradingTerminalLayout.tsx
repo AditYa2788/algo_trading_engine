@@ -5,6 +5,7 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { CandlestickChart } from '../CandlestickChart';
 import { OrderBook } from '../OrderBook';
 import { PortfolioWidget } from '../PortfolioWidget';
+import { TradeTape } from '../TradeTape';
 import { OrderEntryForm } from '../orders/OrderEntryForm.tsx';
 import { OpenOrdersList } from '../orders/OpenOrdersList.tsx';
 import { DisconnectOverlay } from '../system/DisconnectOverlay';
@@ -26,23 +27,25 @@ function DesktopTerminalGrid() {
         className="
           grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-2 overflow-y-auto overflow-x-hidden p-2
           xl:grid-cols-[minmax(0,1fr)_minmax(280px,320px)]
-          xl:grid-rows-[minmax(0,1fr)_minmax(128px,220px)]
+          xl:grid-rows-[minmax(0,1fr)_minmax(160px,280px)]
           xl:overflow-hidden
         "
       >
+        {/* Top-left: main chart */}
         <div
-          className="flex min-h-[200px] flex-col overflow-hidden rounded-lg border xl:min-h-0 xl:col-start-1 xl:row-start-1"
+          className="flex min-h-[200px] flex-col overflow-hidden rounded-lg border xl:col-start-1 xl:row-start-1 xl:min-h-0"
           style={{ borderColor: theme.border }}
         >
           <CandlestickChart />
         </div>
 
+        {/* Top-right: book = fixed chart + 10 levels (shrink-0); tape fills remaining height. */}
         <div
-          className="flex min-h-0 flex-col gap-2 xl:col-start-2 xl:row-start-1 xl:row-span-2"
+          className="flex min-h-[240px] min-w-0 flex-col gap-2 xl:col-start-2 xl:row-start-1 xl:h-full xl:min-h-0"
         >
           <div
-            className="min-h-0 flex-1 overflow-hidden rounded-lg border"
-            style={{ borderColor: theme.border, flex: '1.35 1 0' }}
+            className="flex shrink-0 flex-col overflow-hidden rounded-lg border"
+            style={{ borderColor: theme.border }}
           >
             <OrderBook />
           </div>
@@ -50,16 +53,26 @@ function DesktopTerminalGrid() {
             className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border"
             style={{ borderColor: theme.border }}
           >
-            <OrderEntryForm />
+            <TradeTape compact />
           </div>
         </div>
 
-        <div className="grid min-h-0 grid-cols-1 gap-2 min-[420px]:grid-cols-2 xl:col-start-1 xl:row-start-2">
-          <div className="min-h-0 overflow-hidden rounded-lg border" style={{ borderColor: theme.border }}>
+        {/* Bottom row: portfolio | open orders | narrower place-order column */}
+        <div className="grid min-h-0 grid-cols-1 gap-2 min-[520px]:grid-cols-3 xl:col-span-2 xl:row-start-2 xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(275px,320px)]">
+          <div
+            className="min-h-[120px] overflow-hidden rounded-lg border xl:min-h-0"
+            style={{ borderColor: theme.border }}
+          >
             <PortfolioWidget />
           </div>
           <div className="min-h-0 overflow-hidden rounded-lg border" style={{ borderColor: theme.border }}>
             <OpenOrdersList />
+          </div>
+          <div
+            className="min-h-[124px] overflow-hidden rounded-lg border xl:min-h-0 xl:max-h-[320px] xl:overflow-y-auto"
+            style={{ borderColor: theme.border }}
+          >
+            <OrderEntryForm />
           </div>
         </div>
       </div>

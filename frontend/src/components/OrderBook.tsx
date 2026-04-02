@@ -116,21 +116,16 @@ function OrderBookInner() {
 
   return (
     <div
-      className="flex flex-col h-full min-h-0 overflow-hidden"
+      className="flex flex-col overflow-hidden"
       style={{ backgroundColor: theme.bg.secondary }}
     >
+      <OrderDepthChart
+        bids={bids}
+        asks={asks}
+        lastPrice={lastTrade?.price ?? null}
+      />
 
-      {/* Depth chart above ladder; single scrollable column. */}
-      <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
-        <div className="shrink-0">
-          <OrderDepthChart
-            bids={bids}
-            asks={asks}
-            lastPrice={lastTrade?.price ?? null}
-          />
-        </div>
-
-        <div className="flex shrink-0 flex-col">
+      <div className="flex shrink-0 flex-col">
           <div
             className="grid grid-cols-2 shrink-0 border-b"
             style={{ borderColor: theme.border, backgroundColor: theme.bg.tertiary }}
@@ -211,7 +206,6 @@ function OrderBookInner() {
               </div>
             </div>
           )}
-        </div>
       </div>
     </div>
   );

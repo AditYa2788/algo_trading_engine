@@ -25,7 +25,8 @@ ORDER_BOOK_DEPTH     = int(os.getenv('ORDER_BOOK_DEPTH', '10'))
 METRICS_PUSH_INTERVAL_SEC = float(os.getenv('METRICS_PUSH_INTERVAL_SEC', '10'))
 BLPOP_TIMEOUT_SEC = float(os.getenv('BLPOP_TIMEOUT_SEC', '1'))
 DEPTH_THROTTLE_S  = float(os.getenv('DEPTH_THROTTLE_S', '0.1'))  # max 10 depth broadcasts/sec
-ORDER_TTL_S       = float(os.getenv('ORDER_TTL_S', '60.0'))       # orders older than this are purged
+ORDER_TTL_S       = float(os.getenv('ORDER_TTL_S', '60.0'))       # synthetic resting orders (no user_id)
+USER_ORDER_TTL_S  = float(os.getenv('USER_ORDER_TTL_S', '86400.0'))  # logged-in users: default 24h
 SWEEP_INTERVAL_S  = float(os.getenv('SWEEP_INTERVAL_S', '5.0'))   # how often to run the TTL sweep
 
 # Decimal matching: epsilon for "no remainder", plus fixed precision so fills sum to order qty and
@@ -304,6 +305,7 @@ class OrderBook:
                     ask_price, trade_f,
                     buyer_id=buy_order.get('user_id'),
                     seller_id=oldest_ask.get('user_id'),
+                    taker_side="BUY",
                 )
 
                 remaining_qty -= trade_qty
@@ -420,6 +422,7 @@ class OrderBook:
                     bid_price, trade_f,
                     buyer_id=oldest_bid.get('user_id'),
                     seller_id=sell_order.get('user_id'),
+                    taker_side="SELL",
                 )
 
                 remaining_qty -= trade_qty
@@ -466,25 +469,30 @@ class OrderBook:
                 logging.info(f"Market Sell hit slippage protection. Converted to LIMIT at ${sell_price:.2f}. Remaining {_float_qty(remaining_qty)} resting.")
                 ENGINE_MARKET_REMAINDER_RESTING_TOTAL.labels(side=sell_order.get("side", "SELL")).inc()
 
-    def execute_trade(self, price, qty, buyer_id=None, seller_id=None):
+    def execute_trade(self, price, qty, buyer_id=None, seller_id=None, taker_side=None):
         start = time.monotonic()
         ts = time.time()
         wire_price = _float_price(_dec_price(price))
         wire_qty = _float_qty(_dec_qty(qty))
+        side = taker_side if taker_side in ("BUY", "SELL") else "BUY"
         trade_event = {
-            "event":     "TRADE",
-            "price":     wire_price,
-            "volume":    wire_qty,
-            "buyer_id":  buyer_id or "",
-            "seller_id": seller_id or "",
-            "ts":        ts,
+            "event":      "TRADE",
+            "price":      wire_price,
+            "volume":     wire_qty,
+            "buyer_id":   buyer_id or "",
+            "seller_id":  seller_id or "",
+            "ts":         ts,
+            "taker_side": side,
         }
         logging.info(f">>> TRADE EXECUTED: {wire_qty} @ ${wire_price} <<<")
 
         ENGINE_TRADES_EXECUTED_TOTAL.inc()
         pipe = self.redis.pipeline()
         pipe.publish(REDIS_PUBSUB_CHANNEL, json.dumps(trade_event))
-        pipe.lpush('trade_history', json.dumps({"price": wire_price, "volume": wire_qty, "ts": ts}))
+        pipe.lpush(
+            'trade_history',
+            json.dumps({"price": wire_price, "volume": wire_qty, "ts": ts, "taker_side": side}),
+        )
         pipe.ltrim('trade_history', 0, TRADE_HISTORY_CAP - 1)
         pipe.execute()
         ENGINE_EXECUTE_TRADE_DURATION_SECONDS.observe(time.monotonic() - start)
@@ -517,8 +525,9 @@ class OrderBook:
     def _prune_book(self):
         """
         Unified Garbage Collection & TTL Sweep.
-        Runs periodically to clear out both manually canceled ghost orders
-        and orders that have exceeded their ORDER_TTL_S lifespan.
+        Clears canceled "ghost" rows still sitting in price queues, and expires
+        resting orders by age: synthetic (no user_id) use ORDER_TTL_S; API
+        user orders use USER_ORDER_TTL_S (default 24h).
         """
         now = time.time()
         purged_ttl = 0
@@ -537,7 +546,8 @@ class OrderBook:
                     is_canceled = order.get('status') == "CANCELED" or oid not in self.order_map
                     
                     # Condition 2: Order has timed out (TTL Expiration)
-                    is_expired = (now - order.get('timestamp', now)) > ORDER_TTL_S
+                    ttl_limit = USER_ORDER_TTL_S if order.get("user_id") else ORDER_TTL_S
+                    is_expired = (now - order.get('timestamp', now)) > ttl_limit
 
                     if is_canceled:
                         pruned_ghosts += 1

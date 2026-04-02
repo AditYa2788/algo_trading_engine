@@ -51,6 +51,7 @@ export function useChartInit(containerRef: RefObject<HTMLDivElement | null>): Ch
         textColor:   theme.text.secondary,
         fontFamily:  "'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace",
         fontSize:    11,
+       attributionLogo: false,
       },
       grid: {
         vertLines: { color: theme.chart.grid },

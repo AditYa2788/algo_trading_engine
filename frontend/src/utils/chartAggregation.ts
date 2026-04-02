@@ -28,8 +28,9 @@ export const INITIAL_WINDOW: Record<ChartResolution, number> = {
   '1h':  90 * 86_400,     // 90 d
 };
 
-export const BULL_VOL = theme.chart.bull + 'aa'; // ~67% opacity
-export const BEAR_VOL = theme.chart.bear + 'aa';
+/** Histogram bar fills — muted vs candle bodies so volume reads as background. */
+export const BULL_VOL = theme.chart.bull + '66';
+export const BEAR_VOL = theme.chart.bear + '66';
 
 export type AggregatedData = {
   candles: CandlestickData<UTCTimestamp>[];

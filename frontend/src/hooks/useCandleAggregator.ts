@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CandlestickData, UTCTimestamp } from 'lightweight-charts';
 import type { ChartResolution, TradeEvent } from '../types/market';
-import { theme } from '../theme';
 import { candleLog } from '../utils/logger';
-import { utcSecondsToChartLocalDisplay, RESOLUTION_SECONDS } from '../utils/chartAggregation';
+import {
+  utcSecondsToChartLocalDisplay,
+  RESOLUTION_SECONDS,
+  BULL_VOL,
+  BEAR_VOL,
+} from '../utils/chartAggregation';
 
 export type VolumeBar = {
   time:  UTCTimestamp;
@@ -15,9 +19,6 @@ export type CandleAggResult = {
   candle:    CandlestickData<UTCTimestamp> | null;
   volumeBar: VolumeBar | null;
 };
-
-const BULL_COLOR = theme.chart.bull + 'aa'; // ~67% opacity
-const BEAR_COLOR = theme.chart.bear + 'aa';
 
 export function useCandleAggregator(
   lastTrade: TradeEvent | null,
@@ -93,7 +94,7 @@ export function useCandleAggregator(
     setDisplayVolume({
       time:  bucketTime,
       value: volumeRef.current,
-      color: c.close >= c.open ? BULL_COLOR : BEAR_COLOR,
+      color: c.close >= c.open ? BULL_VOL : BEAR_VOL,
     });
   }, [lastTrade, intervalSec]);
 

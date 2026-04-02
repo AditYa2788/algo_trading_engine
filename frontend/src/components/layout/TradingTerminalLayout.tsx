@@ -38,7 +38,7 @@ function DesktopTerminalGrid() {
         </div>
 
         <div
-          className="flex min-h-[240px] flex-col gap-2 xl:min-h-0 xl:col-start-2 xl:row-start-1 xl:row-span-2"
+          className="flex min-h-0 flex-col gap-2 xl:col-start-2 xl:row-start-1 xl:row-span-2"
         >
           <div
             className="min-h-0 flex-1 overflow-hidden rounded-lg border"
@@ -47,8 +47,8 @@ function DesktopTerminalGrid() {
             <OrderBook />
           </div>
           <div
-            className="max-h-[42vh] min-h-[200px] shrink-0 overflow-hidden rounded-lg border xl:max-h-[min(50vh,420px)]"
-            style={{ borderColor: theme.border, flex: '1 1 0' }}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border"
+            style={{ borderColor: theme.border }}
           >
             <OrderEntryForm />
           </div>

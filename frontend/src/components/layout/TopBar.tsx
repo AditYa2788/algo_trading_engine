@@ -17,6 +17,27 @@ const STATUS_COLOR: Record<ConnectionStatus, string> = {
   error:        theme.status.disconnected,
 };
 
+function LogoutIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <polyline points="16 17 21 12 16 7" />
+      <line x1="21" y1="12" x2="9" y2="12" />
+    </svg>
+  );
+}
+
 function StatusDot({ status }: { status: ConnectionStatus }) {
   const color = STATUS_COLOR[status];
   const pulse = status === 'connected' || status === 'connecting';
@@ -77,12 +98,15 @@ export function TopBar() {
           >
             Synthetic-Bull
           </span>
-          <span
-            className="hidden text-[10px] px-1 py-0.5 font-ui md:inline md:rounded"
-            style={{ backgroundColor: theme.bg.tertiary, color: theme.text.muted }}
-          >
-            v0
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <StatusDot status={status} />
+            <span
+              className="text-[10px] sm:text-xs font-mono whitespace-nowrap tabular-nums"
+              style={{ color: STATUS_COLOR[status] }}
+            >
+              {STATUS_LABEL[status]}
+            </span>
+          </div>
           {testMode && (
             <span
               className="text-[10px] font-mono px-1.5 py-0.5 rounded border animate-pulse"
@@ -101,9 +125,6 @@ export function TopBar() {
           <span className="text-[10px] sm:text-xs font-mono font-semibold tabular-nums truncate" style={{ color: theme.text.secondary }}>
             {symbol}/USD
           </span>
-          <span className="text-[10px] font-mono tabular-nums hidden md:inline" style={{ color: theme.text.muted }}>
-            24h — / —
-          </span>
           <span className="text-[10px] sm:text-xs font-mono tabular-nums truncate max-w-[9rem] sm:max-w-none" style={{ color: theme.text.primary }}>
             Last {lastTrade ? `$${lastTrade.price.toFixed(2)}` : '—'}
           </span>
@@ -120,23 +141,21 @@ export function TopBar() {
               {error}
             </span>
           )}
-          <StatusDot status={status} />
-          <span className="text-[10px] sm:text-xs font-mono whitespace-nowrap tabular-nums" style={{ color: STATUS_COLOR[status] }}>
-            {STATUS_LABEL[status]}
-          </span>
           {accessToken && (
             <button
               type="button"
               onClick={() => void logout()}
-              className="text-[10px] font-mono px-1 py-0.5 rounded transition-colors shrink-0"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded transition-colors"
               style={{
                 color:           theme.status.disconnected,
                 backgroundColor: theme.status.disconnected + '15',
                 border:          `1px solid ${theme.status.disconnected}40`,
                 cursor:          'pointer',
               }}
+              aria-label="Log out"
+              title="Log out"
             >
-              Logout
+              <LogoutIcon />
             </button>
           )}
         </div>

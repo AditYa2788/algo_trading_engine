@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, type CSSProperties } from 'react';
 import { useOrderStore, type MyOrder, type OrderStatus } from '../../store/orderStore';
 import { theme } from '../../theme';
 import { getDisplayTimeZone } from '../../utils/envEndpoints';
@@ -40,6 +40,12 @@ function StatusBadge({ status }: { status: OrderStatus }) {
   );
 }
 
+/** Shared grid: header + rows use identical columns so labels line up with values. */
+const OPEN_ORDERS_GRID: CSSProperties = {
+  gridTemplateColumns:
+    'minmax(0, 1fr) 2.25rem minmax(3.5rem, 4.75rem) 2.75rem minmax(3.5rem, 1fr) 3rem',
+};
+
 function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) => void }) {
   const time = new Date(order.timestamp * 1000).toLocaleTimeString(undefined, TIME_OPTS);
   const sideColor = order.side === 'BUY' ? theme.trade.bid : theme.trade.ask;
@@ -47,28 +53,25 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
 
   return (
     <div
-      className="flex items-center gap-1 border-b px-2 py-1.5 font-mono text-[10px] tabular-nums sm:gap-1.5 sm:text-[11px]"
-      style={{ borderColor: theme.border }}
+      className="grid items-center gap-x-2 border-b px-2 py-1.5 font-mono text-[10px] tabular-nums sm:gap-x-2.5 sm:text-[11px]"
+      style={{ borderColor: theme.border, ...OPEN_ORDERS_GRID }}
     >
-      <span
-        className="shrink-0 min-w-[5.5rem] whitespace-nowrap"
-        style={{ color: theme.text.muted }}
-      >
+      <span className="min-w-0 truncate" style={{ color: theme.text.muted }} title={time}>
         {time}
       </span>
-      <span className="shrink-0 w-[26px] font-semibold" style={{ color: sideColor }}>
+      <span className="text-center font-semibold" style={{ color: sideColor }}>
         {order.side === 'BUY' ? 'B' : 'S'}
       </span>
-      <span className="shrink-0 w-[54px] truncate" style={{ color: theme.text.secondary }}>
+      <span className="min-w-0 truncate text-right" style={{ color: theme.text.secondary }}>
         {order.price !== null ? `$${order.price.toFixed(2)}` : 'MKT'}
       </span>
-      <span className="shrink-0 w-[38px] text-right" style={{ color: theme.text.secondary }}>
+      <span className="text-right" style={{ color: theme.text.secondary }}>
         {order.qty}
       </span>
-      <span className="flex-1 min-w-0 flex justify-center">
+      <span className="flex min-w-0 justify-center">
         <StatusBadge status={order.status} />
       </span>
-      <span className="shrink-0 w-[44px] text-right">
+      <span className="flex justify-end">
         {canCancel ? (
           <button
             type="button"
@@ -92,15 +95,15 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
 function OrderHeaders() {
   return (
     <div
-      className="flex shrink-0 items-center gap-1 border-b px-2 py-1 font-mono text-[9px] tabular-nums sm:gap-1.5 sm:text-[10px]"
-      style={{ borderColor: theme.border, color: theme.text.muted }}
+      className="grid shrink-0 items-center gap-x-2 border-b px-2 py-1 font-mono text-[9px] tabular-nums sm:gap-x-2.5 sm:text-[10px]"
+      style={{ borderColor: theme.border, color: theme.text.muted, ...OPEN_ORDERS_GRID }}
     >
-      <span className="shrink-0 min-w-[5.5rem] whitespace-nowrap">Time</span>
-      <span className="shrink-0 w-[26px]">Side</span>
-      <span className="shrink-0 w-[54px]">Price</span>
-      <span className="shrink-0 w-[38px] text-right">Qty</span>
-      <span className="flex-1 text-center">Status</span>
-      <span className="shrink-0 w-[44px]" />
+      <span className="min-w-0">Time</span>
+      <span className="text-center">Side</span>
+      <span className="text-right">Price</span>
+      <span className="text-right">Qty</span>
+      <span className="text-center">Status</span>
+      <span aria-hidden className="block min-h-[1em]" />
     </div>
   );
 }
@@ -115,14 +118,14 @@ function OpenOrdersListInner() {
       style={{ backgroundColor: theme.bg.secondary }}
     >
       <div
-        className="flex shrink-0 items-center justify-between border-b px-2 py-1.5 sm:px-3"
+        className="hidden shrink-0 items-center justify-between border-b px-2 py-1.5 sm:px-3 xl:flex"
         style={{ borderColor: theme.border }}
       >
         <span
           className="font-mono text-[11px] font-semibold uppercase tracking-wider font-ui sm:text-xs"
           style={{ color: theme.text.secondary }}
         >
-          Open orders
+          My orders
         </span>
         <span className="font-mono text-[10px] tabular-nums sm:text-xs" style={{ color: theme.text.muted }}>
           {orders.length}

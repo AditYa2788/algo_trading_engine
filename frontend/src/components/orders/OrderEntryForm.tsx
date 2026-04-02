@@ -248,7 +248,7 @@ function OrderEntryFormInner() {
   if (isDesktop) {
     return (
       <div
-        className="flex max-h-[min(72dvh,520px)] min-h-0 flex-col overflow-hidden"
+        className="flex h-full min-h-0 flex-col overflow-hidden"
         style={{ backgroundColor: theme.bg.secondary }}
       >
         <div
@@ -322,8 +322,7 @@ function OrderEntryFormInner() {
   return (
     <>
       <div
-        className="fixed inset-0 z-[55]"
-        style={{ backgroundColor: 'rgba(0, 0, 0, 03)' }}
+        className="fixed inset-0 z-[55] bg-black/25"
         aria-hidden
         onClick={closeSheet}
         role="presentation"

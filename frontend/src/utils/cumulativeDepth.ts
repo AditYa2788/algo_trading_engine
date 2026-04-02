@@ -10,7 +10,8 @@ export type DepthPolygons = {
   lastPriceX:  number | null;
 };
 
-const PAD = 3;
+/** ViewBox inset; geometry still fills width when SVG is stretched (preserveAspectRatio none). */
+const PAD = 1;
 
 function clamp(n: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, n));

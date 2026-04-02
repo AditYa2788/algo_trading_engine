@@ -1,4 +1,25 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+/** Clock icon — compact interval control on small screens (Binance-style). */
+function IntervalClockIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 6v6l4 2" />
+    </svg>
+  );
+}
 import type { CandlestickData, HistogramData, LogicalRange, UTCTimestamp } from 'lightweight-charts';
 import { theme } from '../theme';
 import { useMarketStore } from '../store/marketStore';
@@ -45,6 +66,8 @@ function LoadingOverlay() {
 function CandlestickChartInner() {
   const lastTrade = useMarketStore((s) => s.lastTrade);
   const [resolution, setResolution] = useState<ChartResolution>('1s');
+  const [intervalMenuOpen, setIntervalMenuOpen] = useState(false);
+  const intervalMenuRef = useRef<HTMLDivElement>(null);
 
   // ── Historical base data (REST + WS buffer merge) ─────────────────────────
   const {
@@ -189,6 +212,26 @@ function CandlestickChartInner() {
 
   const hasData = isReady && candles.length > 0;
 
+  const resolutionLabel =
+    INTERVALS.find((i) => i.value === resolution)?.label ?? resolution;
+
+  useEffect(() => {
+    if (!intervalMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const el = intervalMenuRef.current;
+      if (el && !el.contains(e.target as Node)) setIntervalMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIntervalMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [intervalMenuOpen]);
+
   return (
     <div className="flex flex-col w-full h-full min-h-0">
 
@@ -197,30 +240,92 @@ function CandlestickChartInner() {
         className="flex flex-wrap items-center gap-0.5 px-2 py-1 shrink-0 border-b sm:gap-1 sm:px-3 sm:py-1.5"
         style={{ backgroundColor: theme.bg.secondary, borderColor: theme.border }}
       >
-        <span
-          className="mr-1 font-mono text-[10px] sm:mr-2 sm:text-xs"
-          style={{ color: theme.text.muted }}
-        >
-          Interval
-        </span>
-        {INTERVALS.map(({ label, value }) => {
-          const active = resolution === value;
-          return (
-            <button
-              key={value}
-              onClick={() => setResolution(value)}
-              className="rounded px-1.5 py-px font-mono text-[10px] transition-colors sm:px-2 sm:py-0.5 sm:text-xs"
+        {/* Small screens: single icon + current interval, opens list (Binance-style). */}
+        <div ref={intervalMenuRef} className="relative shrink-0 md:hidden">
+          <button
+            type="button"
+            className="flex items-center gap-1 rounded border px-1.5 py-1 font-mono text-[10px] transition-colors"
+            style={{
+              backgroundColor: theme.bg.tertiary,
+              color:           theme.text.secondary,
+              borderColor:     theme.border,
+              cursor:          'pointer',
+            }}
+            aria-haspopup="listbox"
+            aria-expanded={intervalMenuOpen}
+            aria-label={`Chart interval, ${resolutionLabel}. Open to change.`}
+            onClick={() => setIntervalMenuOpen((o) => !o)}
+          >
+            <IntervalClockIcon className="shrink-0 opacity-80" />
+            <span className="tabular-nums">{resolutionLabel}</span>
+            <span className="text-[8px] opacity-70" aria-hidden>
+              ▾
+            </span>
+          </button>
+          {intervalMenuOpen && (
+            <ul
+              role="listbox"
+              aria-label="Chart interval"
+              className="absolute left-0 top-full z-[50] mt-1 min-w-[5rem] rounded border py-1 shadow-lg"
               style={{
-                backgroundColor: active ? theme.accent : theme.bg.tertiary,
-                color:           active ? theme.bg.primary : theme.text.secondary,
-                border:          `1px solid ${active ? theme.accent : theme.border}`,
-                cursor:          'pointer',
+                backgroundColor: theme.bg.secondary,
+                borderColor:     theme.border,
               }}
             >
-              {label}
-            </button>
-          );
-        })}
+              {INTERVALS.map(({ label, value }) => {
+                const active = resolution === value;
+                return (
+                  <li key={value} role="option" aria-selected={active}>
+                    <button
+                      type="button"
+                      className="w-full px-3 py-1.5 text-left font-mono text-[11px] transition-colors"
+                      style={{
+                        backgroundColor: active ? theme.accent + '33' : 'transparent',
+                        color:           active ? theme.accent : theme.text.primary,
+                        cursor:          'pointer',
+                      }}
+                      onClick={() => {
+                        setResolution(value);
+                        setIntervalMenuOpen(false);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {/* md+: full interval strip */}
+        <div className="hidden flex-wrap items-center gap-0.5 md:flex md:gap-1">
+          <span
+            className="mr-1 font-mono text-[10px] sm:mr-2 sm:text-xs"
+            style={{ color: theme.text.muted }}
+          >
+            Interval
+          </span>
+          {INTERVALS.map(({ label, value }) => {
+            const active = resolution === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setResolution(value)}
+                className="rounded px-1.5 py-px font-mono text-[10px] transition-colors sm:px-2 sm:py-0.5 sm:text-xs"
+                style={{
+                  backgroundColor: active ? theme.accent : theme.bg.tertiary,
+                  color:           active ? theme.bg.primary : theme.text.secondary,
+                  border:          `1px solid ${active ? theme.accent : theme.border}`,
+                  cursor:          'pointer',
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
         {isFetchingOlder && (
           <span className="ml-1 font-mono text-[10px] sm:ml-2 sm:text-xs" style={{ color: theme.text.muted }}>
             loading…

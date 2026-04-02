@@ -116,21 +116,18 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     if (!userOrderIds.has(order_id)) return;
 
     const before = get().orders;
-    const inStore = before.some((o) => o.order_id === order_id);
-    if (inStore) {
+    const row = before.find((o) => o.order_id === order_id);
+    if (row) {
       clearCancelTimeout(order_id);
-      const wasOpen = before.some(
-        (o) =>
-          o.order_id === order_id &&
-          (o.status === 'active' || o.status === 'pending' || o.status === 'canceling'),
-      );
+      const wasOpen =
+        row.status === 'active' || row.status === 'pending' || row.status === 'canceling';
       orderLog.info(`FILLED confirmed for order ${order_id} — status → filled`);
       set((s) => ({
         orders: s.orders.map((o) =>
           o.order_id === order_id ? { ...o, status: 'filled' } : o,
         ),
       }));
-      if (wasOpen) emitToast(`Order ${order_id.slice(0, 8)}… filled`, 'success');
+      if (wasOpen) emitToast(`${row.side} ${row.qty} filled`, 'success');
     } else {
       orderLog.info(`FILLED buffered for order ${order_id} — HTTP 201 not yet received`);
     }
@@ -140,21 +137,18 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     if (!userOrderIds.has(order_id)) return;
 
     const before = get().orders;
-    const inStore = before.some((o) => o.order_id === order_id);
-    if (inStore) {
+    const row = before.find((o) => o.order_id === order_id);
+    if (row) {
       clearCancelTimeout(order_id);
-      const wasOpen = before.some(
-        (o) =>
-          o.order_id === order_id &&
-          (o.status === 'active' || o.status === 'pending' || o.status === 'canceling'),
-      );
+      const wasOpen =
+        row.status === 'active' || row.status === 'pending' || row.status === 'canceling';
       orderLog.info(`CANCELED confirmed for order ${order_id} — status → canceled`);
       set((s) => ({
         orders: s.orders.map((o) =>
           o.order_id === order_id ? { ...o, status: 'canceled' } : o,
         ),
       }));
-      if (wasOpen) emitToast(`Order ${order_id.slice(0, 8)}… canceled`, 'info');
+      if (wasOpen) emitToast(`${row.side} ${row.qty} canceled`, 'info');
     } else {
       orderLog.warn(`CANCELED received for order ${order_id} — not found in local list`);
     }

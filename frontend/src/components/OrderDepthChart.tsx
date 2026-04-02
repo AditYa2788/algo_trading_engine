@@ -23,10 +23,10 @@ export const OrderDepthChart = memo(function OrderDepthChart({ bids, asks, lastP
 
   return (
     <div
-      className={`shrink-0 px-3 py-2 border-b ${className ?? ''}`}
+      className={`shrink-0 border-b py-2 ${className ?? ''}`}
       style={{ borderColor: theme.border, backgroundColor: theme.bg.secondary }}
     >
-      <div className="mb-1.5 flex items-center justify-center">
+      <div className="mb-1.5 flex items-center justify-center px-3">
         <span
           className="text-[10px] font-mono font-semibold uppercase tracking-wider"
           style={{ color: theme.text.secondary }}
@@ -36,74 +36,66 @@ export const OrderDepthChart = memo(function OrderDepthChart({ bids, asks, lastP
       </div>
       {empty ? (
         <div
-          className="h-[72px] flex items-center justify-center rounded-md border"
-          style={{
-            borderColor: theme.border,
-            backgroundColor: theme.bg.primary,
-          }}
+          className="flex h-[72px] w-full items-center justify-center"
+          style={{ backgroundColor: theme.bg.secondary }}
         >
           <span className="font-mono text-[10px]" style={{ color: theme.text.muted }}>
             No depth
           </span>
         </div>
       ) : (
-        <div
-          className="rounded-md border overflow-hidden"
-          style={{ borderColor: theme.border, backgroundColor: theme.bg.primary }}
+        <svg
+          viewBox={`0 0 ${VB_W} ${VB_H}`}
+          className="block h-[72px] w-full"
+          preserveAspectRatio="none"
+          role="img"
+          aria-label="Cumulative bid and ask depth"
         >
-          <svg
-            viewBox={`0 0 ${VB_W} ${VB_H}`}
-            className="w-full h-[72px] block"
-            preserveAspectRatio="xMidYMid meet"
-            role="img"
-            aria-label="Cumulative bid and ask depth"
-          >
-            <rect width={VB_W} height={VB_H} fill={theme.bg.secondary} />
-            {midX !== null && (
-              <line
-                x1={midX}
-                y1={2}
-                x2={midX}
-                y2={VB_H - 2}
-                stroke={theme.border}
-                strokeWidth={0.75}
-                strokeDasharray="3 3"
-                opacity={0.85}
-              />
-            )}
-            {bidPath && (
-              <path
-                d={bidPath}
-                fill={theme.trade.bid}
-                fillOpacity={0.22}
-                stroke={theme.trade.bid}
-                strokeOpacity={0.38}
-                strokeWidth={0.5}
-              />
-            )}
-            {askPath && (
-              <path
-                d={askPath}
-                fill={theme.trade.ask}
-                fillOpacity={0.22}
-                stroke={theme.trade.ask}
-                strokeOpacity={0.38}
-                strokeWidth={0.5}
-              />
-            )}
-            {lastPriceX !== null && (
-              <line
-                x1={lastPriceX}
-                y1={1}
-                x2={lastPriceX}
-                y2={VB_H - 1}
-                stroke={theme.accent}
-                strokeWidth={1.25}
-                pointerEvents="none"
-              />
-            )}
-          </svg>
-        </div>
+          <rect width={VB_W} height={VB_H} fill={theme.bg.secondary} />
+          {midX !== null && (
+            <line
+              x1={midX}
+              y1={2}
+              x2={midX}
+              y2={VB_H - 2}
+              stroke={theme.border}
+              strokeWidth={0.75}
+              strokeDasharray="3 3"
+              opacity={0.85}
+            />
+          )}
+          {bidPath && (
+            <path
+              d={bidPath}
+              fill={theme.trade.bid}
+              fillOpacity={0.22}
+              stroke={theme.trade.bid}
+              strokeOpacity={0.38}
+              strokeWidth={0.5}
+            />
+          )}
+          {askPath && (
+            <path
+              d={askPath}
+              fill={theme.trade.ask}
+              fillOpacity={0.22}
+              stroke={theme.trade.ask}
+              strokeOpacity={0.38}
+              strokeWidth={0.5}
+            />
+          )}
+          {lastPriceX !== null && (
+            <line
+              x1={lastPriceX}
+              y1={1}
+              x2={lastPriceX}
+              y2={VB_H - 1}
+              stroke={theme.accent}
+              strokeWidth={1.25}
+              pointerEvents="none"
+            />
+          )}
+        </svg>
       )}
     </div>
   );

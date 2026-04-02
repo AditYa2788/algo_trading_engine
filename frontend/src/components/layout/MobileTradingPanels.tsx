@@ -5,8 +5,8 @@ import { PortfolioWidget } from '../PortfolioWidget';
 import { theme } from '../../theme';
 
 const TABS = [
-  { id: 'book', label: 'Book' },
-  { id: 'orders', label: 'Orders' },
+  { id: 'book', label: 'Order book' },
+  { id: 'orders', label: 'Trades' },
   { id: 'portfolio', label: 'Portfolio' },
 ] as const;
 
@@ -89,7 +89,7 @@ function MobileTradingPanelsInner() {
         </section>
         <section
           className="flex h-full min-h-0 w-full min-w-full shrink-0 snap-start snap-always flex-col overflow-hidden"
-          aria-label="Open orders"
+          aria-label="Trades"
         >
           <OpenOrdersList />
         </section>

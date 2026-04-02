@@ -114,38 +114,23 @@ function OrderBookInner() {
     return { asks: a, bids: b, maxQty: mq, noData: !depth };
   }, [depth]);
 
-  const symbol = import.meta.env.VITE_SYMBOL ?? 'SYNTH';
-
   return (
     <div
       className="flex flex-col h-full min-h-0 overflow-hidden"
       style={{ backgroundColor: theme.bg.secondary }}
     >
-      <div
-        className="flex shrink-0 items-center justify-between border-b px-2 py-2 sm:px-3 sm:py-2.5"
-        style={{ borderColor: theme.border }}
-      >
-        <span
-          className="font-ui text-[10px] font-semibold uppercase tracking-wide sm:text-[11px]"
-          style={{ color: theme.text.secondary }}
-        >
-          Order book
-        </span>
-        <span
-          className="rounded px-1.5 py-px font-mono text-[9px] tabular-nums sm:px-2 sm:py-0.5 sm:text-[10px]"
-          style={{
-            color:      theme.text.muted,
-            backgroundColor: theme.bg.tertiary,
-            border:     `1px solid ${theme.border}`,
-          }}
-        >
-          {symbol}/USD
-        </span>
-      </div>
 
-      {/* Mobile (< xl): bid/ask ladder first, depth curves below. Desktop: depth on top (Binance-style desktop). */}
-      <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-        <div className="order-1 flex min-h-0 flex-1 flex-col overflow-hidden xl:order-2">
+      {/* Depth chart above ladder; single scrollable column. */}
+      <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
+        <div className="shrink-0">
+          <OrderDepthChart
+            bids={bids}
+            asks={asks}
+            lastPrice={lastTrade?.price ?? null}
+          />
+        </div>
+
+        <div className="flex shrink-0 flex-col">
           <div
             className="grid grid-cols-2 shrink-0 border-b"
             style={{ borderColor: theme.border, backgroundColor: theme.bg.tertiary }}
@@ -186,15 +171,15 @@ function OrderBookInner() {
           </div>
 
           {noData ? (
-            <div className="flex min-h-[80px] flex-1 items-center justify-center px-4">
+            <div className="flex min-h-[80px] items-center justify-center px-4">
               <p className="text-center text-[11px] font-mono leading-relaxed" style={{ color: theme.text.muted }}>
                 Waiting for depth…
               </p>
             </div>
           ) : (
-            <div className="grid min-h-0 flex-1 grid-cols-2">
+            <div className="grid grid-cols-2">
               <div
-                className="min-h-0 overflow-y-auto border-r"
+                className="min-h-0 border-r"
                 style={{ borderColor: theme.border }}
               >
                 {bids.map(([price, qty]) => {
@@ -210,7 +195,7 @@ function OrderBookInner() {
                   );
                 })}
               </div>
-              <div className="min-h-0 overflow-y-auto">
+              <div className="min-h-0">
                 {asks.map(([price, qty]) => {
                   const rk = `a-${price}`;
                   return (
@@ -226,15 +211,6 @@ function OrderBookInner() {
               </div>
             </div>
           )}
-        </div>
-
-        <div className="order-2 shrink-0 xl:order-1">
-          <OrderDepthChart
-            bids={bids}
-            asks={asks}
-            lastPrice={lastTrade?.price ?? null}
-            className="border-t border-b-0 xl:border-t-0 xl:border-b"
-          />
         </div>
       </div>
     </div>

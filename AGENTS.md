@@ -28,7 +28,7 @@ on FILLED/CANCELED events. The **Candle Builder** subscribes to the same channel
 into per-resolution OHLCV bars in Redis sorted sets (`history:ohlcv:*`); the **API Gateway** serves
 **`GET /api/history`** (no JWT) via `ZRANGEBYSCORE` on those keys. The **WebSocket Broadcaster** (FastAPI, port 8000 internally; clients
 use **`/ws/market`** on the same host as the SPA) fans out events. The **React Terminal** (Vite
-`:5173` in dev; static files via Caddy in Docker) uses Zustand stores. **Grafana** is served under
+Docker dev compose: Caddy `:80` proxies to Vite; bare-metal dev often `:5173`; production static via Caddy) uses Zustand stores. **Grafana** is served under
 **`/grafana/`** with provisioning in `grafana/` (Prometheus datasource UID **`nextbull-prometheus`**).
 
 ---

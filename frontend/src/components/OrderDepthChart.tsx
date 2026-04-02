@@ -26,15 +26,12 @@ export const OrderDepthChart = memo(function OrderDepthChart({ bids, asks, lastP
       className={`shrink-0 px-3 py-2 border-b ${className ?? ''}`}
       style={{ borderColor: theme.border, backgroundColor: theme.bg.secondary }}
     >
-      <div className="flex items-center justify-between mb-1.5">
+      <div className="mb-1.5 flex items-center justify-center">
         <span
           className="text-[10px] font-mono font-semibold uppercase tracking-wider"
           style={{ color: theme.text.secondary }}
         >
           Market depth
-        </span>
-        <span className="text-[9px] font-mono" style={{ color: theme.text.muted }}>
-          cum. size
         </span>
       </div>
       {empty ? (

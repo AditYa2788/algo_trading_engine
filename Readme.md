@@ -24,6 +24,8 @@ docker compose up -d --build
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
+With the dev file merged, **backend** services reload from bind mounts / `--reload`, and **Caddy on port 80** proxies the SPA to the **`frontend`** service (Bun + Vite with `./frontend` mounted), so **hot reload works at `http://localhost/`** with the same paths as production (`/api`, `/auth`, `/ws`, `/grafana`). That behavior uses **`Caddyfile.dev`**. If you use **`CADDY_HOST`** with HTTPS in dev, set **`HMR_CLIENT_PORT`**, **`HMR_PROTOCOL`** (e.g. `443` / `wss`), and optionally **`HMR_CLIENT_HOST`** in root **`.env`** so Vite HMR matches the browser URL.
+
 **Production:** point DNS at your server, open **80** and **443**, set **`CADDY_HOST`** (and a strong **`JWT_SECRET`**) per the comments in **`.env`** / **`backend/.env.prod`**, then use the same command:
 
 ```bash

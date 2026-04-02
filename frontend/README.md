@@ -334,11 +334,13 @@ reject. Used from **OrderEntryForm**.
 ## 11. Environment Variables
 
 **`frontend/.env.prod`** is tracked in git and copied during the Caddy Docker build (**`FRONTEND_ENV=prod`**).
-The dev Compose service can set **`VITE_*`** inline in **`docker-compose.dev.yml`**. Optional gitignored
-**`frontend/.env`** for local overrides. Resolution in **`envEndpoints.ts`**.
+**`docker-compose.dev.yml`** sets **`VITE_SAME_ORIGIN_DEV=1`** so dev behind Caddy on **:80** uses same-origin
+**`/api`** and **`/ws`** (see **`envEndpoints.ts`**). **`HMR_*`** env vars there tune Vite HMR when proxied.
+Optional gitignored **`frontend/.env`** for local overrides.
 
 | Variable | Purpose |
 |---|---|
+| `VITE_SAME_ORIGIN_DEV` | `1` / `true`: dev uses page host for API/WS (Docker + Caddy) |
 | `VITE_WS_URL` | Explicit WS URL when set |
 | `VITE_API_URL` | REST base when set |
 | `VITE_SYMBOL` | Default symbol on orders |

@@ -1,17 +1,26 @@
+# Dev overlay: backend live-reload; Caddy serves the app on :80 by reverse_proxy → Vite (HMR).
+# Root .env may set HMR_CLIENT_PORT / HMR_PROTOCOL when using CADDY_HOST + HTTPS (e.g. 443 / wss).
 services:
-  # Frontend HMR server for local development.
+  caddy:
+    volumes:
+      - ./Caddyfile.dev:/etc/caddy/Caddyfile:ro
+    depends_on:
+      frontend:
+        condition: service_started
+
+  # Vite (internal :5173 only); browser uses http://localhost/ through Caddy.
   frontend:
     image: oven/bun:1
     container_name: nextbull_frontend_dev
     working_dir: /app
     command: sh -c "bun install --frozen-lockfile && bun dev --host 0.0.0.0 --port 5173"
-    ports:
-      - "5173:5173"
     volumes:
       - ./frontend:/app
     environment:
-      - VITE_API_URL=http://localhost:8080
-      - VITE_WS_URL=ws://localhost:8000/ws/market
+      - VITE_SAME_ORIGIN_DEV=1
+      - HMR_CLIENT_PORT=${HMR_CLIENT_PORT:-80}
+      - HMR_PROTOCOL=${HMR_PROTOCOL:-ws}
+      - HMR_CLIENT_HOST=${HMR_CLIENT_HOST:-}
     networks:
       - public_net
     restart: unless-stopped

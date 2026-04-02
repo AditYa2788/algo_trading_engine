@@ -4,12 +4,18 @@
  * A lone "/" base is normalized away (otherwise `/` + `/auth/login` => "//auth/login"
  * which browsers treat as host "auth").
  */
+function sameOriginDev(): boolean {
+  const v = import.meta.env.VITE_SAME_ORIGIN_DEV as string | undefined;
+  return v === '1' || v === 'true';
+}
+
 export function getApiBaseUrl(): string {
   const v = import.meta.env.VITE_API_URL as string | undefined;
   const t = v === undefined || v === null ? '' : String(v).trim();
   if (t === '' || t === '/') {
-    // 127.0.0.1 avoids slow / flaky dual-stack localhost resolution on some Linux setups.
-    return import.meta.env.PROD ? '' : 'http://127.0.0.1:8080';
+    if (import.meta.env.PROD || sameOriginDev()) return '';
+    // Direct Vite on :5173 → gateway on host :8080 (127.0.0.1 avoids flaky localhost resolution).
+    return 'http://127.0.0.1:8080';
   }
   return t.replace(/\/$/, '');
 }
@@ -22,7 +28,7 @@ export function getWebSocketMarketUrl(): string {
   const v = import.meta.env.VITE_WS_URL as string | undefined;
   const t = v === undefined || v === null ? '' : String(v).trim();
   if (t !== '') return t;
-  if (import.meta.env.PROD) {
+  if (import.meta.env.PROD || sameOriginDev()) {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${window.location.host}/ws/market`;
   }

@@ -795,10 +795,10 @@ override in root **`.env`** (e.g. another file path) or use a gitignored **`back
 ### 7.3 `docker-compose.dev.yml` (override only)
 
 Merges with the base file: **`engine` / `generator` / `portfolio` / `candle_builder`** use **`watchfiles`**
-and a **`./backend:/app`** bind mount; **`gateway` / `broadcaster`** use **`uvicorn --reload`**; an extra
-**`frontend`** service runs **Bun + Vite** on **`:5173`** with **`VITE_*`** pointing at host-mapped
-**`8080` / `8000`** (direct gateway/broadcaster, not through Caddy). The base stack (including **Caddy**)
-still runs unless you scale it down — see **[`Readme.md`](../Readme.md)** for how the team uses dev vs prod-like compose.
+and a **`./backend:/app`** bind mount; **`gateway` / `broadcaster`** use **`uvicorn --reload`**; **`caddy`**
+mounts **`Caddyfile.dev`** and proxies **`/`** to **`frontend:5173`** (Bun + Vite, **`./frontend:/app`**)
+so the browser uses **port 80** with HMR; **`VITE_SAME_ORIGIN_DEV`** keeps API/WS on **`/api`** and **`/ws`**
+through Caddy. The base stack still runs unless you scale it down — see **[`Readme.md`](../Readme.md)**.
 
 ---
 

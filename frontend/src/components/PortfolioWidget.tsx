@@ -54,7 +54,10 @@ function PortfolioWidgetInner() {
   ];
 
   return (
-    <div className="flex flex-col" style={{ backgroundColor: theme.bg.secondary }}>
+    <div
+      className="flex flex-col h-full min-h-0 overflow-hidden"
+      style={{ backgroundColor: theme.bg.secondary }}
+    >
       <div
         className="flex items-center justify-between px-2 py-1.5 border-b sm:px-3"
         style={{ borderColor: theme.border }}
@@ -72,7 +75,7 @@ function PortfolioWidgetInner() {
         )}
       </div>
 
-      <div className="flex flex-col">
+      <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
         {rows.map((r) => (
           <div
             key={r.label}

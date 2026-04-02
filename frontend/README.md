@@ -54,7 +54,7 @@ frontend/src/
 │   ├── authStore.ts         # JWT, axios interceptors, init/refresh
 │   └── portfolioStore.ts    # Portfolio + PORTFOLIO WS sync
 ├── components/
-│   ├── CandlestickChart.tsx # Chart + intervals + Studies (SMA/EMA) + pan-left history
+│   ├── CandlestickChart.tsx # Chart + intervals + Studies + limit `createPriceLine` + pan-left history
 │   ├── chart/
 │   │   └── ChartIndicatorsMenu.tsx  # Add/tune/remove overlay indicators
 │   ├── OrderBook.tsx        # Depth ladder + flash + cumulative depth SVG
@@ -248,6 +248,11 @@ Used by **`useOhlcvHistory`** for initial window + pan-left prepend (`ChartResol
   **`series.update`** does), so **`useCandleAggregator`** keeps **`closedBarsForIndicatorsRef`** (bars
   finalized on interval roll) and **`mergeIndicatorCandles`** merges REST + that tail + the in-progress
   bar before painting — otherwise moving averages flatten on the live chart.
+- **Limit orders on chart:** **`useOrderStore.orders`** drives **`ISeriesApi.createPriceLine`** on the
+  candlestick series (`syncOrderPriceLines`). **LIMIT** rows with **`pending`**, **`active`**, or
+  **`canceling`** (and a finite **`price`**) get a horizontal line (buy = bull color, sell = bear;
+  canceling = dashed). Lines are synced after **`setData`** and when orders change; **`removePriceLine`**
+  is wrapped so a disposed series does not leave stale entries in the ref map.
 - **Pan-left**: subscribes to **`subscribeVisibleLogicalRangeChange`** — dedupes identical ranges
   (live updates fire the callback ~80/s); ignores “full series visible” zoom-out to avoid bad prepend;
   debounce + cooldown **`OLDER_FETCH_COOLDOWN_MS`**.

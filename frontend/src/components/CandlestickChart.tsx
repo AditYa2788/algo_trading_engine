@@ -1,8 +1,15 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { CandlestickData, HistogramData, LogicalRange, UTCTimestamp } from 'lightweight-charts';
-import { LineSeries, type IChartApi, type ISeriesApi } from 'lightweight-charts';
+import type {
+  CandlestickData,
+  HistogramData,
+  IPriceLine,
+  LogicalRange,
+  UTCTimestamp,
+} from 'lightweight-charts';
+import { LineSeries, LineStyle, type IChartApi, type ISeriesApi } from 'lightweight-charts';
 import { theme } from '../theme';
 import { useMarketStore } from '../store/marketStore';
+import { useOrderStore, type MyOrder } from '../store/orderStore';
 import { useCandleAggregator } from '../hooks/useCandleAggregator';
 import { useChartInit } from '../hooks/useChartInit';
 import { useOhlcvHistory } from '../hooks/useOhlcvHistory';
@@ -101,6 +108,57 @@ function paintIndicatorLines(
   }
 }
 
+function isActiveLimitForPriceLine(o: MyOrder): boolean {
+  if (o.type !== 'LIMIT') return false;
+  if (o.price == null || !Number.isFinite(o.price)) return false;
+  if (o.status === 'filled' || o.status === 'canceled' || o.status === 'error') return false;
+  return true;
+}
+
+/** Horizontal limit-order markers on the main series (createPriceLine). */
+function syncOrderPriceLines(
+  series: ISeriesApi<'Candlestick'>,
+  orders: MyOrder[],
+  lineByOrderId: Map<string, IPriceLine>,
+): void {
+  const desired = orders.filter(isActiveLimitForPriceLine);
+  const nextIds = new Set(desired.map((o) => o.order_id));
+
+  for (const [id, pl] of [...lineByOrderId.entries()]) {
+    if (!nextIds.has(id)) {
+      try {
+        series.removePriceLine(pl);
+      } catch {
+        /* series disposed or line already removed */
+      }
+      lineByOrderId.delete(id);
+    }
+  }
+
+  for (const o of desired) {
+    const color = o.side === 'BUY' ? theme.chart.bull : theme.chart.bear;
+    const lineStyle = o.status === 'canceling' ? LineStyle.Dashed : LineStyle.Solid;
+    const title = `${o.side === 'BUY' ? 'Buy' : 'Sell'} ${o.qty}`;
+    const price = o.price as number;
+
+    let pl = lineByOrderId.get(o.order_id);
+    if (!pl) {
+      pl = series.createPriceLine({
+        price,
+        color,
+        lineWidth: 2,
+        lineStyle,
+        lineVisible: true,
+        axisLabelVisible: true,
+        title,
+      });
+      lineByOrderId.set(o.order_id, pl);
+    } else {
+      pl.applyOptions({ price, color, lineStyle, title });
+    }
+  }
+}
+
 const INTERVALS: { label: string; value: ChartResolution }[] = [
   { label: '1s',  value: '1s'  },
   { label: '5s',  value: '5s'  },
@@ -134,11 +192,13 @@ function LoadingOverlay() {
 
 function CandlestickChartInner() {
   const lastTrade = useMarketStore((s) => s.lastTrade);
+  const orders = useOrderStore((s) => s.orders);
   const [resolution, setResolution] = useState<ChartResolution>('1s');
   const [intervalMenuOpen, setIntervalMenuOpen] = useState(false);
   const [activeIndicators, setActiveIndicators] = useState<ActiveChartIndicator[]>([]);
   const intervalMenuRef = useRef<HTMLDivElement>(null);
   const indicatorSeriesMapRef = useRef<Map<string, ISeriesApi<'Line'>>>(new Map());
+  const orderPriceLineByIdRef = useRef<Map<string, IPriceLine>>(new Map());
 
   // ── Historical base data (REST + WS buffer merge) ─────────────────────────
   const {
@@ -188,6 +248,7 @@ function CandlestickChartInner() {
   useEffect(() => {
     return () => {
       indicatorSeriesMapRef.current.clear();
+      orderPriceLineByIdRef.current.clear();
     };
   }, []);
 
@@ -259,6 +320,7 @@ function CandlestickChartInner() {
       latestCandleForLayoutRef.current,
     );
     paintIndicatorLines(indicatorSeriesMapRef.current, mergedHist, activeIndicators);
+    syncOrderPriceLines(seriesRef.current, orders, orderPriceLineByIdRef.current);
 
     if (chart && logicalBefore && prepended > 0) {
       const len = candles.length;
@@ -276,7 +338,7 @@ function CandlestickChartInner() {
     prevCandleCountRef.current = candles.length;
   // candles/volumes reference changes on ready + every pan-left prepend
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isReady, candles, volumes, activeIndicators, seriesRef, volSeriesRef, chartRef]);
+  }, [isReady, candles, volumes, activeIndicators, orders, seriesRef, volSeriesRef, chartRef]);
 
   // ── Effect 2: Push each live tick to the chart ────────────────────────────
   useEffect(() => {
@@ -298,7 +360,15 @@ function CandlestickChartInner() {
     }
   }, [isReady, candle, volumeBar, candles, activeIndicators, seriesRef, volSeriesRef]);
 
-  // ── Effect 3: Subscribe to time-scale scroll for pan-left fetch ───────────
+  // ── Effect 3: Limit-order price lines (createPriceLine on candlestick series) ─
+  // No cleanup on `orders` churn — only sync diff; map cleared when chart unmounts.
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!isReady || !series) return;
+    syncOrderPriceLines(series, orders, orderPriceLineByIdRef.current);
+  }, [isReady, orders, seriesRef]);
+
+  // ── Effect 4: Subscribe to time-scale scroll for pan-left fetch ───────────
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !isReady || !canFetchOlder) return;

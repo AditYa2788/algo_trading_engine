@@ -63,6 +63,9 @@ function CandlestickChartInner() {
   // Debounce guard for fetchOlder — prevents firing multiple times while the
   // time scale is still animating to the left edge.
   const fetchOlderDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Latest bar count for visible-range heuristic (avoid effect churn on every tick).
+  const candleCountRef = useRef(0);
+  candleCountRef.current = candles.length;
 
   // ── Effect 1: Paint base candles when REST data is ready / pan-left prepend
   useEffect(() => {
@@ -102,6 +105,11 @@ function CandlestickChartInner() {
 
     const handler = (range: LogicalRange | null) => {
       if (!range || range.from > 2) return; // not near left edge
+      // Zooming out also drives `from` toward 0 (whole series visible). That must NOT
+      // trigger pan-left fetch — setData + prepend corrupts the right edge until reload.
+      const n = candleCountRef.current;
+      const span = range.to - range.from;
+      if (n > 8 && span >= n - 3) return;
       if (fetchOlderDebounceRef.current) return; // already scheduled
       fetchOlderDebounceRef.current = setTimeout(() => {
         fetchOlderDebounceRef.current = null;

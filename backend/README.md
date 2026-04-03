@@ -169,8 +169,10 @@ docker compose down -v
 docker compose up --build
 ```
 
-After `FLUSHDB`, restart or let services reconnect; the next login re-seeds portfolios via `HSETNX`,
-and the matching engine’s in-memory LOB is empty until new orders arrive.
+After `FLUSHDB`, restart or let services reconnect; the matching engine’s in-memory LOB is empty until
+new orders arrive. **Portfolio rows** are re-created on the next **`GET /auth/me`** or **`POST /api/orders`**
+(idempotent `HSETNX` via `_ensure_portfolio_seeded`), not only on login — so a session that still has a JWT
+after a flush does not show “$100k” in the UI while `HOLD_SCRIPT` sees `$0` cash.
 
 > **Remember:** `FLUSHDB` affects only the selected logical database (`SELECT n`). This project uses
 > `REDIS_DB` (default `0`).
@@ -243,8 +245,11 @@ published so clients and metrics do not retain a ghost order.
 
 The canceled dict may still sit in a price-level deque until a matcher **`popleft`s** it (status check)
 or **`_prune_book()`** removes it. **`_prune_book()`** runs every **`SWEEP_INTERVAL_S`**: it drops deque
-entries that are canceled **or** no longer in `order_map`, and removes resting orders older than
-**`ORDER_TTL_S`**, publishing **`CANCELED`** for TTL expirations and reconciling `bid_qty`/`ask_qty`.
+entries that are canceled **or** no longer in `order_map`, and expires resting orders by age: orders
+with a **`user_id`** use **`USER_ORDER_TTL_S`** (default 24 h); synthetic quotes (no `user_id`) use
+**`ORDER_TTL_S`** (default 60 s). For synthetic TTL backlog, each sweep **finalizes** only a **random
+fraction** of expired synth orders (constants `SYNTH_TTL_PURGE_FRACTION_*` in code) and leaves the rest
+on the book until the next sweep, avoiding a single cliff in depth.
 
 #### Self-Trade Prevention (STP)
 
@@ -311,6 +316,16 @@ Synthetic orders are still plain JSON on `incoming_orders` — indistinguishable
 
 RPUSH failures are counted in metrics and logged; successful pushes increment per-side counters.
 
+#### Stale-quote cancellation (rate-agnostic)
+
+Each tick, orders in a local **`resting_orders`** map that exceed **`max_order_age`** or drift more than
+**`max_price_distance`** from the current reference become **eligible** for cancel. Only a **random
+fraction** of eligible IDs (between **`CANCEL_FRACTION_OF_ELIGIBLE_MIN`** and **`CANCEL_FRACTION_OF_ELIGIBLE_MAX`**
+in code) is
+actually canceled, so a burst of stale quotes is not all removed at once. Tracker entries older than
+**`max_order_age * TRACKER_ENTRY_MAX_AGE_MULT`** are dropped locally (no cancel message) so the map
+does not grow without bound when fills are not reflected in that dict.
+
 #### Throughput
 
 With `MARKET_TICK_S=0.1` and `num_orders = random.randint(2, 6)` (mean ~4), the generator pushes
@@ -341,9 +356,9 @@ Compose mounts a shared volume); otherwise connects via `REDIS_HOST`/`REDIS_PORT
   bodies cannot spoof identity on order endpoints.
 - **Pre-seeded users** (passwords stored as SHA-256 digests in an in-memory dict): `demo` / `demo123`,
   `judge` / `judge123`, `bot` / `bot123`. Each maps to a stable UUID-style `user_id`.
-- On **login**, the gateway runs `HSETNX` on `portfolio:{user_id}` for `cash`, `position`,
-  `avg_cost`, `realized_pnl`, and **`held`** so first-time users get an initial row without clobbering
-  an existing portfolio.
+- On **login**, **`GET /auth/me`**, and **`POST /api/orders`**, the gateway calls **`_ensure_portfolio_seeded`**
+  (same `HSETNX` fields: `cash`, `position`, `avg_cost`, `realized_pnl`, **`held`**) so a missing hash
+  after **`FLUSHDB`** or a refresh-only session is recreated before reads or **`HOLD_SCRIPT`**.
 - **`JWT_SECRET`** is configurable via environment (see §6). Initial **`cash`** on first login uses the
   gateway’s built-in starting balance constant (aligned with `100_000` unless you change the code);
   **`STARTING_CAPITAL`** in `.env` is read by **`portfolio_service.py`** when a hash field is missing.
@@ -366,9 +381,13 @@ Compose mounts a shared volume); otherwise connects via `REDIS_HOST`/`REDIS_PORT
 
 Before RPUSHing any order, the gateway runs one atomic **`EVAL`** on `portfolio:{user_id}`:
 
-- **`BUY`**: reserve **`price * qty`** (LIMIT limit price or MARKET computed cap) if
-  `cash - held` covers it in **1e-4 dollar integer units** (same `to_units` idea as before — avoids
-  float drift on the comparison).
+- **`BUY`**: split **`qty`** into **`cover_qty`** (closing a short, when `position < 0`) and **`long_qty`**
+  (the rest). Reserve **`price * long_qty`** for net-new long size. For the cover leg, reserve
+  **`max(0, cover_qty * (price - 2 * avg_cost))`** when that is **positive** (incremental cash need
+  aligned with `portfolio_service.apply_buy`); when it is **zero or negative** (flat/profitable cover),
+  reserve **`price * cover_qty`** so concurrent BUYs cannot both pass with zero hold. **LIMIT** uses the
+  limit price; **MARKET** uses the gateway’s computed cap. Check uses **`cash - held`** in **1e-4**
+  dollar integer units (`to_units`).
 - **`SELL`**: if the user would go **short** (`qty` beyond current long `position`), reserve
   **`price * short_qty`** against the same available-cash check; pure long reductions / flattens use
   **`hold_amount = 0`** (no hold row).
@@ -651,7 +670,7 @@ the live tape; sorted sets seed **aggregated** candles for arbitrary intervals a
 | `market_updates` | Pub/Sub Channel | `matching_engine`, `portfolio_service` (PUBLISH) | `websocket_server`, `portfolio_service`, `candle_builder` (SUBSCRIBE) | Live event broadcast |
 | `trade_history` | List (ring buffer) | `matching_engine` (LPUSH + LTRIM) | `websocket_server` (LRANGE) | Raw trade tape for WebSocket `HISTORY` on connect |
 | `history:ohlcv:{resolution}` | Sorted set (ZSET) | `candle_builder` (ZADD + prune) | `api_gateway` (`GET /api/history`) | OHLCV candles; score = bar open unix time |
-| `portfolio:{user_id}` | Hash | `api_gateway` (HSETNX on login + hold path), `portfolio_service` (HSET) | `api_gateway` (`GET /auth/me`), `portfolio_service` | `cash`, `position`, `avg_cost`, `realized_pnl`, `held` |
+| `portfolio:{user_id}` | Hash | `api_gateway` (`_ensure_portfolio_seeded` + hold path), `portfolio_service` (HSET) | `api_gateway` (`GET /auth/me`), `portfolio_service` | `cash`, `position`, `avg_cost`, `realized_pnl`, `held` |
 | `order_hold:{order_id}` | String (JSON, TTL) | `api_gateway` (SET on BUY LIMIT) | `portfolio_service` (GET/DEL on FILLED/CANCELED) | Reserved amount for hold release |
 | `order:{order_id}` | String (JSON, TTL) | `api_gateway` | `api_gateway` (`GET /api/orders`), `portfolio_service` (status updates) | Full order record |
 | `user_orders:{user_id}` | List (capped) | `api_gateway` (LPUSH) | `api_gateway` (`GET /api/orders`) | Last ~100 order IDs for listing |
@@ -693,7 +712,8 @@ Services load profile-based env files via `backend/env_loader.py`:
 | `TRADE_HISTORY_CAP` | `2000` | Engine (max entries in `trade_history` list) |
 | `ORDER_BOOK_DEPTH` | `10` | Engine (price levels per side in DEPTH event) |
 | `DEPTH_THROTTLE_S` | `0.1` | Engine — minimum seconds between DEPTH publishes |
-| `ORDER_TTL_S` | `60` | Engine — resting order max age before TTL sweep cancels |
+| `ORDER_TTL_S` | `60` | Engine — max resting age for **synthetic** orders (no `user_id`) before TTL sweep |
+| `USER_ORDER_TTL_S` | `86400` | Engine — max resting age for **API** orders (with `user_id`), default 24 h |
 | `SWEEP_INTERVAL_S` | `5` | Engine — seconds between `_prune_book()` passes |
 | `MARKET_INITIAL_PRICE` | `150.0` | Generator (S₀); Gateway (fallback reference price when recent trade history is empty) |
 | `MARKET_MU` | `0.00005` | Generator (mean-reversion strength θ) |

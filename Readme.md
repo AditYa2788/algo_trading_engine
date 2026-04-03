@@ -129,6 +129,10 @@ docker compose exec redis redis-cli FLUSHDB
 
 Details: [backend/README.md §2.5](backend/README.md#25-resetting-redis-fresh-portfolios-orders-queues).
 
+If you still have a valid JWT, the next **`GET /auth/me`** or **`POST /api/orders`** re-seeds
+**`portfolio:{user_id}`** in Redis so the UI and **`HOLD_SCRIPT`** agree on cash (see gateway
+**`_ensure_portfolio_seeded`** in `backend/README.md`).
+
 ---
 
 ## Python dependencies (optional local tools)

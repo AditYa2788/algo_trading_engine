@@ -1,6 +1,8 @@
 import os
 import json
 import logging
+import math
+import random
 import time
 import redis
 import heapq
@@ -28,6 +30,11 @@ DEPTH_THROTTLE_S  = float(os.getenv('DEPTH_THROTTLE_S', '0.1'))  # max 10 depth 
 ORDER_TTL_S       = float(os.getenv('ORDER_TTL_S', '60.0'))       # synthetic resting orders (no user_id)
 USER_ORDER_TTL_S  = float(os.getenv('USER_ORDER_TTL_S', '86400.0'))  # logged-in users: default 24h
 SWEEP_INTERVAL_S  = float(os.getenv('SWEEP_INTERVAL_S', '5.0'))   # how often to run the TTL sweep
+
+# Synthetic TTL backlog: each sweep removes a random fraction of expired synth quotes (rest stay on book
+# for the next sweep). Scales with load — no fixed N per sweep.
+SYNTH_TTL_PURGE_FRACTION_MIN = 0.22
+SYNTH_TTL_PURGE_FRACTION_MAX = 0.45
 
 # Decimal matching: epsilon for "no remainder", plus fixed precision so fills sum to order qty and
 # portfolio_service (Decimal(str(volume))) stays consistent with published TRADE events.
@@ -528,38 +535,44 @@ class OrderBook:
         Clears canceled "ghost" rows still sitting in price queues, and expires
         resting orders by age: synthetic (no user_id) use ORDER_TTL_S; API
         user orders use USER_ORDER_TTL_S (default 24h).
+
+        Expired **synthetic** orders are not all purged at once: each sweep removes a random
+        fraction of the TTL backlog and leaves the rest on the book until the next sweep
+        (fractions are fixed in code; scales with how many quotes expired).
         """
         now = time.time()
         purged_ttl = 0
         pruned_ghosts = 0
+        synth_expired = []  # (order, price, book_side) book_side is "BID" | "ASK"
 
-        def clean_side(book, side_qty):
+        def clean_side(book, side_qty, book_side):
             nonlocal purged_ttl, pruned_ghosts
             empty_levels = []
-            
+
             for price, dq in list(book.items()):
                 active_orders = []
                 for order in dq:
                     oid = order.get('order_id')
-                    
-                    # Condition 1: Order was already canceled via API (Ghost order)
+
                     is_canceled = order.get('status') == "CANCELED" or oid not in self.order_map
-                    
-                    # Condition 2: Order has timed out (TTL Expiration)
                     ttl_limit = USER_ORDER_TTL_S if order.get("user_id") else ORDER_TTL_S
                     is_expired = (now - order.get('timestamp', now)) > ttl_limit
 
                     if is_canceled:
                         pruned_ghosts += 1
                     elif is_expired:
-                        purged_ttl += 1
-                        # Clean up the expired order state
-                        if oid in self.order_map:
-                            del self.order_map[oid]
-                        self.redis.publish(
-                            REDIS_PUBSUB_CHANNEL, 
-                            json.dumps({"event": "CANCELED", "order_id": oid})
-                        )
+                        if order.get("user_id"):
+                            purged_ttl += 1
+                            if oid in self.order_map:
+                                del self.order_map[oid]
+                            self.redis.publish(
+                                REDIS_PUBSUB_CHANNEL,
+                                json.dumps({"event": "CANCELED", "order_id": oid}),
+                            )
+                        else:
+                            rest_qty = _float_qty(_dec_qty(order.get("qty", 0)))
+                            self._sub_qty(book_side, price, rest_qty)
+                            synth_expired.append((order, price, book_side))
                     else:
                         active_orders.append(order)
 
@@ -568,16 +581,43 @@ class OrderBook:
                 else:
                     book[price] = deque(active_orders)
 
-            # Clean up price levels that are now completely empty
             for price in empty_levels:
                 del book[price]
                 side_qty.pop(price, None)
 
-        clean_side(self.bids, self.bid_qty)
-        clean_side(self.asks, self.ask_qty)
-        
+        clean_side(self.bids, self.bid_qty, "BID")
+        clean_side(self.asks, self.ask_qty, "ASK")
+
+        n_synth = len(synth_expired)
+        if n_synth > 0:
+            random.shuffle(synth_expired)
+            lo = min(SYNTH_TTL_PURGE_FRACTION_MIN, SYNTH_TTL_PURGE_FRACTION_MAX)
+            hi = max(SYNTH_TTL_PURGE_FRACTION_MIN, SYNTH_TTL_PURGE_FRACTION_MAX)
+            frac = random.uniform(lo, hi)
+            take = min(n_synth, max(1, int(math.ceil(n_synth * frac))))
+
+            for i in range(take):
+                order, _, _ = synth_expired[i]
+                oid = order.get("order_id")
+                purged_ttl += 1
+                if oid in self.order_map:
+                    del self.order_map[oid]
+                self.redis.publish(
+                    REDIS_PUBSUB_CHANNEL,
+                    json.dumps({"event": "CANCELED", "order_id": oid}),
+                )
+
+            for i in range(take, n_synth):
+                order, price, book_side = synth_expired[i]
+                rest_qty = _float_qty(_dec_qty(order.get("qty", 0)))
+                dest = self.bids if book_side == "BID" else self.asks
+                if price not in dest:
+                    dest[price] = deque()
+                dest[price].append(order)
+                self._add_qty(book_side, price, rest_qty)
+
         ENGINE_ORDER_MAP_SIZE.set(len(self.order_map))
-        
+
         if purged_ttl > 0 or pruned_ghosts > 0:
             ENGINE_TTL_PURGED_TOTAL.inc(purged_ttl)
             logging.info(f"Book Prune: Removed {purged_ttl} expired TTL orders and {pruned_ghosts} canceled ghost orders.")

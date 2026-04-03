@@ -163,6 +163,15 @@ else:
     redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
 
 
+async def _ensure_portfolio_seeded(pkey: str) -> None:
+    """HSETNX defaults if missing — Redis has no row after FLUSHDB or refresh-only sessions."""
+    await redis_client.hsetnx(pkey, "cash", str(STARTING_CAPITAL))
+    await redis_client.hsetnx(pkey, "position", "0")
+    await redis_client.hsetnx(pkey, "avg_cost", "0")
+    await redis_client.hsetnx(pkey, "realized_pnl", "0")
+    await redis_client.hsetnx(pkey, "held", "0")
+
+
 @app.get("/metrics")
 async def metrics():
     return Response(generate_latest(_REGISTRY), media_type=CONTENT_TYPE_LATEST)
@@ -193,13 +202,8 @@ async def login(body: LoginRequest, response: Response):
     access_token  = _create_token(user_id, username, ACCESS_TTL_SEC)
     refresh_token = _create_token(user_id, username, REFRESH_TTL_SEC)
 
-    # Initialise portfolio on first login (HSETNX — only sets if key doesn't exist)
     pkey = f"portfolio:{user_id}"
-    await redis_client.hsetnx(pkey, "cash",         str(STARTING_CAPITAL))
-    await redis_client.hsetnx(pkey, "position",     "0")
-    await redis_client.hsetnx(pkey, "avg_cost",     "0")
-    await redis_client.hsetnx(pkey, "realized_pnl", "0")
-    await redis_client.hsetnx(pkey, "held",         "0")
+    await _ensure_portfolio_seeded(pkey)
 
     # Set refresh token as httpOnly cookie
     response.set_cookie(
@@ -250,14 +254,15 @@ async def logout(response: Response):
 async def me(user: dict = Depends(get_current_user)):
     user_id = user["sub"]
     pkey    = f"portfolio:{user_id}"
+    await _ensure_portfolio_seeded(pkey)
     raw     = await redis_client.hgetall(pkey)
 
     portfolio = {
-        "cash":         float(raw.get("cash", STARTING_CAPITAL)),
-        "position":     float(raw.get("position", 0)),
-        "avg_cost":     float(raw.get("avg_cost", 0)),
-        "realized_pnl": float(raw.get("realized_pnl", 0)),
-        "held":         float(raw.get("held", 0)),
+        "cash":         float(raw.get("cash") or STARTING_CAPITAL),
+        "position":     float(raw.get("position") or 0),
+        "avg_cost":     float(raw.get("avg_cost") or 0),
+        "realized_pnl": float(raw.get("realized_pnl") or 0),
+        "held":         float(raw.get("held") or 0),
     }
 
     return {
@@ -286,6 +291,10 @@ class OrderRequest(BaseModel):
 # ── Order endpoints (protected) ──────────────────────────────────────────────
 
 # Atomic: read position + cash/held and reserve BUY cash or SELL short-margin in one eval (no TOCTOU).
+# BUY hold: full notional for net-new long qty; for short cover, reserve incremental loss
+# max(0, cover_qty * (price - 2*avg)) when that is positive. When cover is flat/profitable
+# (need <= 0), reserve full cover notional so concurrent BUYs cannot both pass with zero hold
+# and leave the second fill acting as an unreserved long after the first clears the short.
 HOLD_SCRIPT = """
 local function to_units(x)
     local n = tonumber(x)
@@ -304,7 +313,21 @@ local pos = tonumber(redis.call('HGET', pkey, 'position')) or 0
 
 local hold_amount = 0
 if side == "BUY" then
-    hold_amount = price * qty
+    local cover_qty = 0
+    if pos < 0 then
+        cover_qty = math.min(qty, -pos)
+    end
+    local long_qty = qty - cover_qty
+    hold_amount = price * long_qty
+    if cover_qty > 0 then
+        local avg = tonumber(redis.call('HGET', pkey, 'avg_cost')) or 0
+        local need_cover = cover_qty * (price - 2 * avg)
+        local hold_cover = price * cover_qty
+        if need_cover > 0 then
+            hold_cover = need_cover
+        end
+        hold_amount = hold_amount + hold_cover
+    end
 elseif side == "SELL" then
     local short_qty = qty
     if pos > 0 then
@@ -346,6 +369,7 @@ async def place_order(order: OrderRequest, user: dict = Depends(get_current_user
             ref_price = MARKET_INITIAL_PRICE
         execution_price = round(ref_price * 1.05, 2) if order.side == "BUY" else round(ref_price * 0.95, 2)
 
+    await _ensure_portfolio_seeded(pkey)
     result = await redis_client.eval(
         HOLD_SCRIPT, 1, pkey, order.side, str(execution_price), str(order.qty),
     )

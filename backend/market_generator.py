@@ -1,5 +1,6 @@
 import os
 import uuid
+import math
 import numpy as np
 import time
 import logging
@@ -25,6 +26,13 @@ MARKET_MU            = float(os.getenv('MARKET_MU', '0.00005'))
 MARKET_SIGMA         = float(os.getenv('MARKET_SIGMA', '0.0015'))
 MARKET_TICK_S        = float(os.getenv('MARKET_TICK_S', '0.1'))
 METRICS_PUSH_INTERVAL_SEC = float(os.getenv('METRICS_PUSH_INTERVAL_SEC', '10'))
+
+# Stale-quote cancels: each tick cancel a random fraction of *eligible* ids only (scales with rate).
+CANCEL_FRACTION_OF_ELIGIBLE_MIN = 0.22
+CANCEL_FRACTION_OF_ELIGIBLE_MAX = 0.48
+# Tracking entries older than max_order_age * this are dropped locally (no cancel); fills are not
+# reflected in resting_orders, so this caps memory/time drift without a fixed row count.
+TRACKER_ENTRY_MAX_AGE_MULT = 4.0
 
 
 # Generator metrics are exported via Pushgateway.
@@ -75,8 +83,8 @@ class SyntheticMarketGenerator:
             
         # Track resting orders to provide persistent liquidity
         self.resting_orders = {}  # order_id -> {"price": float, "ts": float}
-        self.max_order_age = 15.0 # seconds before refreshing liquidity
-        self.max_price_distance = 0.02 # cancel if 2% away from current mid-price
+        self.max_order_age = 15.0
+        self.max_price_distance = 0.02
 
     def get_real_market_price(self):
         """Fetch the actual last traded price from the exchange."""
@@ -141,6 +149,15 @@ class SyntheticMarketGenerator:
         
         return orders
 
+    def _select_cancels_this_tick(self, n_eligible):
+        """How many eligible quotes to cancel: random fraction of n_eligible (rate-agnostic)."""
+        if n_eligible <= 0:
+            return 0
+        lo = min(CANCEL_FRACTION_OF_ELIGIBLE_MIN, CANCEL_FRACTION_OF_ELIGIBLE_MAX)
+        hi = max(CANCEL_FRACTION_OF_ELIGIBLE_MIN, CANCEL_FRACTION_OF_ELIGIBLE_MAX)
+        frac = random.uniform(lo, hi)
+        return min(n_eligible, max(1, int(math.ceil(n_eligible * frac))))
+
     def run(self):
         logging.info(f"Starting Synthetic Market Generator for {self.symbol}...")
         pusher = PushGatewayPusher(
@@ -156,16 +173,28 @@ class SyntheticMarketGenerator:
 
                 current_price = self.calculate_next_price(dt=1)
 
-                # Staggered Cancellation Logic: Clean up old or out-of-bounds orders
-                cancels_to_send = []
+                tracker_cutoff = self.max_order_age * TRACKER_ENTRY_MAX_AGE_MULT
+                for oid, info in list(self.resting_orders.items()):
+                    if now - info["ts"] > tracker_cutoff:
+                        self.resting_orders.pop(oid, None)
+
+                eligible = []
+                seen = set()
                 for oid, info in list(self.resting_orders.items()):
                     age = now - info["ts"]
-                    distance = abs(info["price"] - current_price) / current_price
-                    
-                    # Cancel if older than max age OR drifted more than max distance from current price
+                    distance = abs(info["price"] - current_price) / max(current_price, 1e-9)
                     if age > self.max_order_age or distance > self.max_price_distance:
-                        cancels_to_send.append(oid)
-                        del self.resting_orders[oid]
+                        if oid not in seen:
+                            seen.add(oid)
+                            eligible.append(oid)
+
+                random.shuffle(eligible)
+                n_eligible = len(eligible)
+                k = self._select_cancels_this_tick(n_eligible)
+                cancels_to_send = eligible[:k]
+
+                for oid in cancels_to_send:
+                    self.resting_orders.pop(oid, None)
 
                 if cancels_to_send:
                     cancel_jsons = [

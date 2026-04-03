@@ -6,6 +6,24 @@ terminal. No external data sources — the market is generated entirely in-proce
 
 Built for the **NextBull × IIT Kharagpur Open Soft 2026** competition.
 
+## Screenshots
+
+**Trading terminal (desktop)** — chart, depth, tape, portfolio, orders, and order entry.
+
+![Trading terminal — desktop](pics/trading-terminal-desktop.png)
+
+**Trading terminal (mobile)** — live chart, book depth, and quick Buy / Sell actions.
+
+![Trading terminal — mobile](pics/trading-terminal-mobile.png)
+
+**Grafana — Synthetic Bull Overview** — matching engine and generator metrics (Pushgateway, Prometheus).
+
+![Grafana — Synthetic Bull overview](pics/grafana-overview.png)
+
+**Grafana — Synthetic Bull Logs** — JSON log volume by service and gateway log stream (Loki).
+
+![Grafana — Synthetic Bull logs](pics/grafana-logs.png)
+
 ---
 
 ## Configuration
@@ -157,6 +175,7 @@ docker-compose.dev.yml
 Caddyfile
 prometheus.yml
 grafana/  loki/  promtail/
+pics/                   # Screenshots linked from this README
 AGENTS.md
 ```
 

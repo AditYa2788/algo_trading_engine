@@ -67,10 +67,10 @@ const periodInputCompact: CSSProperties = {
   backgroundColor: theme.bg.secondary,
   border:          `1px solid ${theme.border}`,
   color:           theme.text.primary,
-  borderRadius:    '0.25rem',
+  borderRadius:    theme.radius.xs,
   padding:         '0.25rem 0.375rem',
-  fontSize:        '0.6875rem',
-  fontFamily:      "'JetBrains Mono', ui-monospace, monospace",
+  fontSize:        theme.font.size.label,
+  fontFamily:      theme.font.family.mono,
   textAlign:       'center',
 };
 
@@ -127,10 +127,10 @@ function ChartIndicatorsMenuInner({
     backgroundColor: theme.bg.primary,
     border:          `1px solid ${theme.border}`,
     color:           theme.text.primary,
-    borderRadius:    '0.375rem',
+    borderRadius:    theme.radius.sm,
     padding:         '0.4375rem 0.625rem',
-    fontSize:        '0.75rem',
-    fontFamily:      'Inter, system-ui, sans-serif',
+    fontSize:        theme.font.size.base,
+    fontFamily:      theme.font.family.ui,
     outline:         'none',
   };
 
@@ -138,7 +138,7 @@ function ChartIndicatorsMenuInner({
     <div ref={rootRef} className="relative shrink-0">
       <button
         type="button"
-        className="font-ui flex items-center gap-1.5 rounded-md border px-2 py-1 text-[0.6875rem] transition-colors duration-150 md:py-1.5 md:text-xs"
+        className="font-ui flex items-center gap-1.5 rounded-md border px-2 py-1 text-ui-label transition-colors duration-150 md:py-1.5 md:text-xs"
         style={{
           backgroundColor: theme.bg.tertiary,
           color:             theme.text.secondary,
@@ -157,7 +157,7 @@ function ChartIndicatorsMenuInner({
         <span className="max-w-[4rem] truncate tabular-nums sm:max-w-[6rem]" title={summary}>
           {activeIndicators.length === 0 ? '—' : `${activeIndicators.length}`}
         </span>
-        <span className="text-[0.5625rem] opacity-50" aria-hidden>
+        <span className="text-ui-xs opacity-50" aria-hidden>
           ▾
         </span>
       </button>
@@ -168,7 +168,7 @@ function ChartIndicatorsMenuInner({
           style={{
             backgroundColor: theme.bg.secondary,
             border:          `1px solid ${theme.border}`,
-            boxShadow:       '0 10px 36px rgba(0,0,0,0.5)',
+            boxShadow:       theme.shadow.dropdown,
           }}
           role="dialog"
           aria-label="Indicators"
@@ -189,7 +189,7 @@ function ChartIndicatorsMenuInner({
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {activeIndicators.length > 0 && (
               <>
-                <div className="px-3 py-1.5 font-ui text-[0.625rem] uppercase tracking-wide" style={sectionBar}>
+                <div className="px-3 py-1.5 font-ui text-ui-hint uppercase tracking-wide" style={sectionBar}>
                   Active
                 </div>
                 <ul>
@@ -204,7 +204,7 @@ function ChartIndicatorsMenuInner({
                         title={def.label}
                       >
                         <span
-                          className="w-9 shrink-0 font-mono text-[0.6875rem] font-semibold tabular-nums"
+                          className="w-9 shrink-0 font-mono text-ui-label font-semibold tabular-nums"
                           style={{ color: def.lineColor }}
                         >
                           {def.shortLabel}
@@ -262,11 +262,11 @@ function ChartIndicatorsMenuInner({
               </>
             )}
 
-            <div className="px-3 py-1.5 font-ui text-[0.625rem] uppercase tracking-wide" style={sectionBar}>
+            <div className="px-3 py-1.5 font-ui text-ui-hint uppercase tracking-wide" style={sectionBar}>
               Add
             </div>
             {activeIndicators.length >= MAX_ACTIVE && (
-              <p className="border-b px-3 py-2 font-ui text-[0.6875rem]" style={{ borderColor: theme.border, color: theme.text.muted }}>
+              <p className="border-b px-3 py-2 font-ui text-ui-label" style={{ borderColor: theme.border, color: theme.text.muted }}>
                 Max {MAX_ACTIVE} — remove one to add more.
               </p>
             )}
@@ -293,7 +293,7 @@ function ChartIndicatorsMenuInner({
                     onClick={() => addFromCatalog(entry)}
                   >
                     <span
-                      className="shrink-0 font-mono text-[0.625rem] font-bold tabular-nums"
+                      className="shrink-0 font-mono text-ui-hint font-bold tabular-nums"
                       style={{ color: entry.lineColor }}
                     >
                       {entry.shortLabel}

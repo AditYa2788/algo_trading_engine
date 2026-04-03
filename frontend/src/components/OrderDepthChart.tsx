@@ -96,7 +96,7 @@ export const OrderDepthChart = memo(function OrderDepthChart({
     >
       <div className="mb-1.5 flex shrink-0 items-center justify-center px-3">
         <span
-          className="text-[0.625rem] font-mono font-semibold uppercase tracking-wider"
+          className="text-ui-hint font-mono font-semibold uppercase tracking-wider"
           style={{ color: theme.text.secondary }}
         >
           Market depth
@@ -107,7 +107,7 @@ export const OrderDepthChart = memo(function OrderDepthChart({
           className={`flex w-full items-center justify-center ${fillHeight ? 'min-h-[4.5rem] flex-1' : 'h-[4.5rem]'}`}
           style={{ backgroundColor: theme.bg.secondary }}
         >
-          <span className="font-mono text-[0.625rem]" style={{ color: theme.text.muted }}>
+          <span className="font-mono text-ui-hint" style={{ color: theme.text.muted }}>
             No depth
           </span>
         </div>

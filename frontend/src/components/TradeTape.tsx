@@ -162,9 +162,9 @@ export const TradeTape = memo(function TradeTape({ compact = false }: TradeTapeP
     };
   }, []);
 
-  const tBody = compact ? 'text-[0.625rem]' : 'text-[0.625rem] sm:text-[0.6875rem]';
-  const tHead = compact ? 'text-[0.625rem] px-1.5 py-0.5' : 'text-[0.625rem] px-1.5 py-0.5';
-  const tTitle = compact ? 'px-2 py-0.5 text-[0.625rem]' : 'px-2 py-1 text-[0.625rem]';
+  const tBody = compact ? 'text-ui-hint' : 'text-ui-hint sm:text-ui-label';
+  const tHead = compact ? 'text-ui-hint px-1.5 py-0.5' : 'text-ui-hint px-1.5 py-0.5';
+  const tTitle = compact ? 'px-2 py-0.5 text-ui-hint' : 'px-2 py-1 text-ui-hint';
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden" style={{ backgroundColor: theme.bg.secondary }}>
@@ -189,7 +189,7 @@ export const TradeTape = memo(function TradeTape({ compact = false }: TradeTapeP
         </div>
         {rows.length === 0 ? (
           <p
-            className={`px-1.5 py-2 text-center text-[0.625rem]`}
+            className={`px-1.5 py-2 text-center text-ui-hint`}
             style={{ color: theme.text.muted }}
           >
             Waiting for trades…

@@ -20,10 +20,10 @@ export function LoginPage() {
     backgroundColor: theme.bg.primary,
     border:          `1px solid ${theme.border}`,
     color:           theme.text.primary,
-    borderRadius:    '0.375rem',
+    borderRadius:    theme.radius.sm,
     padding:         '0.625rem 0.875rem',
-    fontFamily:      "'JetBrains Mono', monospace",
-    fontSize:        '0.8125rem',
+    fontFamily:      theme.font.family.mono,
+    fontSize:        theme.font.size.sm,
     width:           '100%',
     outline:         'none',
   };

@@ -1,5 +1,24 @@
 @import "tailwindcss";
 
+/**
+ * Trading UI font-size scale — Tailwind v4 custom utilities.
+ *
+ * These MUST stay in sync with `theme.ts → font.size`.
+ * They produce utility classes:  text-ui-2xs  text-ui-xs  text-ui-hint
+ *                                text-ui-label  text-ui-base  text-ui-sm
+ *
+ * Usage in JSX: `text-ui-hint sm:text-xs`
+ * Responsive breakpoints (sm:, md:, lg:) work normally on all utilities.
+ */
+@theme {
+  --text-ui-2xs:   0.5rem;     /* ~8px  — decorative glyphs   */
+  --text-ui-xs:    0.5625rem;  /* ~9px  — column headers       */
+  --text-ui-hint:  0.625rem;   /* ~10px — muted hints          */
+  --text-ui-label: 0.6875rem;  /* ~11px — row text, labels     */
+  --text-ui-base:  0.75rem;    /* 12px  — standard UI text     */
+  --text-ui-sm:    0.8125rem;  /* ~13px — primary buttons      */
+}
+
 html,
 body,
 #root {
@@ -9,11 +28,11 @@ body,
 }
 
 body {
-  font-family: Inter, system-ui, sans-serif;
+  font-family: var(--font-family-ui, 'Inter', system-ui, sans-serif);
 }
 
 .font-ui {
-  font-family: Inter, system-ui, sans-serif;
+  font-family: var(--font-family-ui, 'Inter', system-ui, sans-serif);
 }
 
 @media (min-width: 1024px) {
@@ -33,9 +52,16 @@ body {
   }
 }
 
+/*
+ * Order-book flash animations.
+ * Colors reference CSS vars set by `applyThemeCSSVars()` in main.tsx,
+ * with hard-coded fallbacks matching theme.ts trade.bid / trade.ask.
+ * `color-mix(in srgb, color N%, transparent)` is the modern way to
+ * apply opacity without rgba() duplication.
+ */
 @keyframes ob-flash-bid-up {
   from {
-    background-color: rgba(14, 203, 129, 0.32);
+    background-color: color-mix(in srgb, var(--color-bid, #0ecb81) 32%, transparent);
   }
   to {
     background-color: transparent;
@@ -44,7 +70,7 @@ body {
 
 @keyframes ob-flash-bid-down {
   from {
-    background-color: rgba(246, 70, 93, 0.22);
+    background-color: color-mix(in srgb, var(--color-ask, #f6465d) 22%, transparent);
   }
   to {
     background-color: transparent;
@@ -53,7 +79,7 @@ body {
 
 @keyframes ob-flash-ask-up {
   from {
-    background-color: rgba(246, 70, 93, 0.32);
+    background-color: color-mix(in srgb, var(--color-ask, #f6465d) 32%, transparent);
   }
   to {
     background-color: transparent;
@@ -62,7 +88,7 @@ body {
 
 @keyframes ob-flash-ask-down {
   from {
-    background-color: rgba(14, 203, 129, 0.2);
+    background-color: color-mix(in srgb, var(--color-bid, #0ecb81) 20%, transparent);
   }
   to {
     background-color: transparent;

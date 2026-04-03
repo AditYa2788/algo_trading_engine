@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { subscribeToasts, type ToastMessage, type ToastVariant } from '../../services/toastBus';
 import { theme } from '../../theme';
 
+// 0.12 opacity ≈ hex 1f (0.12 × 255 ≈ 31 = 0x1f)
 const BG: Record<ToastVariant, string> = {
-  success: 'rgba(14, 203, 129, 0.12)',
-  error:   'rgba(246, 70, 93, 0.12)',
-  info:    'rgba(88, 165, 255, 0.12)',
+  success: `${theme.trade.bid}1f`,
+  error:   `${theme.trade.ask}1f`,
+  info:    `${theme.accent}1f`,
 };
 
 const BORDER: Record<ToastVariant, string> = {

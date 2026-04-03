@@ -4,7 +4,7 @@ export function DisconnectOverlay() {
   return (
     <div
       className="absolute inset-0 z-30 flex items-center justify-center px-4"
-      style={{ backgroundColor: 'rgba(11, 14, 17, 0.72)' }}
+      style={{ backgroundColor: `${theme.bg.primary}b8` }}
       role="status"
       aria-live="polite"
     >

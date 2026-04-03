@@ -49,7 +49,7 @@ export function useChartInit(containerRef: RefObject<HTMLDivElement | null>): Ch
       layout: {
         background:  { color: theme.bg.secondary },
         textColor:   theme.text.secondary,
-        fontFamily:  "'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace",
+        fontFamily:  theme.font.family.mono,
         fontSize:    11,
        attributionLogo: false,
       },

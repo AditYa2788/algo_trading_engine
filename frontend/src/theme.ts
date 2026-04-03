@@ -27,50 +27,53 @@ const _fontSize = {
 
 export const theme = {
   // ─── Backgrounds ───────────────────────────────────────────────────────────
+  // TradingView dark: chart bg → panel bg → elevated surface
   bg: {
-    primary:   '#0b0e11',
-    secondary: '#1e2329',
-    tertiary:  '#252a34',
+    primary:   '#131722',  // main/chart background (darkest)
+    secondary: '#1e222d',  // panels, sidebars, toolbars
+    tertiary:  '#2a2e39',  // inputs, dropdowns, hover states
   },
 
   // ─── Borders ───────────────────────────────────────────────────────────────
-  border: '#2b3139',
+  border: '#363a45',
 
   // ─── Text ──────────────────────────────────────────────────────────────────
   text: {
-    primary:   '#eaecef',
-    secondary: '#848e9c',
-    muted:     '#5e6673',
+    primary:   '#d1d4dc',  // primary labels and values
+    secondary: '#787b86',  // secondary / subdued text
+    muted:     '#4c525e',  // disabled, placeholders
   },
 
   // ─── Bid / Ask ─────────────────────────────────────────────────────────────
+  // TradingView's signature teal-green / red
   trade: {
-    bid: '#0ecb81',
-    ask: '#f6465d',
+    bid: '#26a69a',  // buy / bullish
+    ask: '#ef5350',  // sell / bearish
   },
 
   // ─── Chart-specific ────────────────────────────────────────────────────────
   chart: {
-    bull:      '#0ecb81',
-    bear:      '#f6465d',
-    wickBull:  '#0ecb81',
-    wickBear:  '#f6465d',
-    crosshair: '#58a6ff',
-    grid:      '#1c2128',
-    watermark: '#252a34',
+    bull:      '#26a69a',
+    bear:      '#ef5350',
+    wickBull:  '#26a69a',
+    wickBear:  '#ef5350',
+    crosshair: '#9598a1',  // TradingView crosshair gray
+    grid:      '#2a2e39',  // subtle grid lines (matches tertiary bg)
+    watermark: '#1e222d',  // barely-visible watermark
   },
 
   // ─── Status ────────────────────────────────────────────────────────────────
   status: {
-    connected:    '#0ecb81',
-    connecting:   '#d29922',
-    disconnected: '#f6465d',
+    connected:    '#26a69a',  // live / connected
+    connecting:   '#f68d2b',  // connecting / warning (TV orange)
+    disconnected: '#ef5350',  // error / disconnected
     /** Amber — used for "reserved / held" amounts in portfolio. */
-    reserved:     '#f59e0b',
+    reserved:     '#f7be00',  // held margin / reserved funds
   },
 
   // ─── Accent ────────────────────────────────────────────────────────────────
-  accent: '#58a6ff',
+  // TradingView brand blue
+  accent: '#2962ff',
 
   // ─── Typography ────────────────────────────────────────────────────────────
   font: {
@@ -117,7 +120,7 @@ export const theme = {
   // ─── Shadows ───────────────────────────────────────────────────────────────
   shadow: {
     /** Floating panels, indicator menus, dropdowns. */
-    dropdown: '0 10px 36px rgba(0,0,0,0.5)',
+    dropdown: '0 4px 24px rgba(0,0,0,0.6)',
   },
 } as const;
 

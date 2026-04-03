@@ -88,8 +88,8 @@ function OrderEntryFormInner() {
     backgroundColor: theme.bg.primary,
     border:          `1px solid ${theme.border}`,
     color:           theme.text.primary,
-    borderRadius:    4,
-    padding:         '6px 8px',
+    borderRadius:    '0.25rem',
+    padding:         '0.375rem 0.5rem',
     fontFamily:      "'JetBrains Mono', ui-monospace, monospace",
     fontSize:        fo.input,
     width:           '100%',
@@ -285,7 +285,7 @@ function OrderEntryFormInner() {
             type="button"
             onClick={() => openSheet('BUY')}
             disabled={inputsLocked}
-            className="min-h-[36px] flex-1 rounded font-mono font-bold transition-opacity font-ui"
+            className="min-h-9 flex-1 rounded font-mono font-bold transition-opacity font-ui"
             style={{
               fontSize:        fo.bar,
               backgroundColor: inputsLocked ? theme.trade.bid + '25' : theme.trade.bid + '18',
@@ -301,7 +301,7 @@ function OrderEntryFormInner() {
             type="button"
             onClick={() => openSheet('SELL')}
             disabled={inputsLocked}
-            className="min-h-[36px] flex-1 rounded font-mono font-bold transition-opacity font-ui"
+            className="min-h-9 flex-1 rounded font-mono font-bold transition-opacity font-ui"
             style={{
               fontSize:        fo.bar,
               backgroundColor: inputsLocked ? theme.trade.ask + '25' : theme.trade.ask + '18',
@@ -329,7 +329,7 @@ function OrderEntryFormInner() {
       />
 
       <div
-        className="fixed bottom-0 left-0 right-0 z-[56] flex max-h-[min(72dvh,560px)] min-h-[min(420px,65dvh)] flex-col overflow-hidden rounded-t-xl border shadow-2xl sm:left-2 sm:right-2 sm:max-w-lg sm:mx-auto"
+        className="fixed bottom-0 left-0 right-0 z-[56] flex max-h-[min(72dvh,35rem)] min-h-[min(26.25rem,65dvh)] flex-col overflow-hidden rounded-t-xl border shadow-2xl sm:left-2 sm:right-2 sm:max-w-lg sm:mx-auto"
         style={{
           backgroundColor: theme.bg.secondary,
           borderColor:     theme.border,

@@ -10,7 +10,7 @@ function OrderPanelInner() {
       className="flex flex-col h-full overflow-hidden"
       style={{ backgroundColor: theme.bg.secondary }}
     >
-      <div className="shrink-0 min-h-[220px] max-h-[55%] overflow-hidden flex flex-col border-b" style={{ borderColor: theme.border }}>
+      <div className="shrink-0 min-h-[13.75rem] max-h-[55%] overflow-hidden flex flex-col border-b" style={{ borderColor: theme.border }}>
         <OrderEntryForm />
       </div>
       <div className="flex-1 min-h-0">

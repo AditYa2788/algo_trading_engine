@@ -447,7 +447,7 @@ function CandlestickChartInner() {
         <div ref={intervalMenuRef} className="relative shrink-0 md:hidden">
           <button
             type="button"
-            className="flex items-center gap-1 rounded border px-1.5 py-1 font-mono text-[10px] transition-colors"
+            className="flex items-center gap-1 rounded border px-1.5 py-1 font-mono text-[0.625rem] transition-colors"
             style={{
               backgroundColor: theme.bg.tertiary,
               color:           theme.text.secondary,
@@ -461,7 +461,7 @@ function CandlestickChartInner() {
           >
             <IntervalClockIcon className="shrink-0 opacity-80" />
             <span className="tabular-nums">{resolutionLabel}</span>
-            <span className="text-[8px] opacity-70" aria-hidden>
+            <span className="text-[0.5rem] opacity-70" aria-hidden>
               ▾
             </span>
           </button>
@@ -481,7 +481,7 @@ function CandlestickChartInner() {
                   <li key={value} role="option" aria-selected={active}>
                     <button
                       type="button"
-                      className="w-full px-3 py-1.5 text-left font-mono text-[11px] transition-colors"
+                      className="w-full px-3 py-1.5 text-left font-mono text-[0.6875rem] transition-colors"
                       style={{
                         backgroundColor: active ? theme.accent + '33' : 'transparent',
                         color:           active ? theme.accent : theme.text.primary,
@@ -504,7 +504,7 @@ function CandlestickChartInner() {
         {/* md+: full interval strip */}
         <div className="hidden flex-wrap items-center gap-0.5 md:flex md:gap-1">
           <span
-            className="mr-1 font-mono text-[10px] sm:mr-2 sm:text-xs"
+            className="mr-1 font-mono text-[0.625rem] sm:mr-2 sm:text-xs"
             style={{ color: theme.text.muted }}
           >
             Interval
@@ -516,7 +516,7 @@ function CandlestickChartInner() {
                 key={value}
                 type="button"
                 onClick={() => setResolution(value)}
-                className="rounded px-1.5 py-px font-mono text-[10px] transition-colors sm:px-2 sm:py-0.5 sm:text-xs"
+                className="rounded px-1.5 py-px font-mono text-[0.625rem] transition-colors sm:px-2 sm:py-0.5 sm:text-xs"
                 style={{
                   backgroundColor: active ? theme.accent : theme.bg.tertiary,
                   color:           active ? theme.bg.primary : theme.text.secondary,
@@ -544,12 +544,12 @@ function CandlestickChartInner() {
         </div>
 
         {isFetchingOlder && (
-          <span className="ml-1 font-mono text-[10px] sm:ml-2 sm:text-xs" style={{ color: theme.text.muted }}>
+          <span className="ml-1 font-mono text-[0.625rem] sm:ml-2 sm:text-xs" style={{ color: theme.text.muted }}>
             loading…
           </span>
         )}
         {hasData && (
-          <span className="ml-auto hidden font-mono text-[10px] sm:inline sm:text-xs" style={{ color: theme.text.muted }}>
+          <span className="ml-auto hidden font-mono text-[0.625rem] sm:inline sm:text-xs" style={{ color: theme.text.muted }}>
             {candles.length} candles
           </span>
         )}

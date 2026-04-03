@@ -31,19 +31,19 @@ export const theme = {
   },
   accent: '#58a6ff',
   /**
-   * Pixel sizes for dense trading UI (order entry, etc.).
+   * Rem-based sizes for dense trading UI (order entry, etc.).
    * Use with `fontSize` in styles or `text-[length]` in Tailwind via shared values.
    */
   font: {
     order: {
-      title:    12,
-      label:    11,
-      input:    12,
-      hint:     10,
-      buttonSm: 11,
-      button:   13,
+      title:    '0.75rem',    // ~12px
+      label:    '0.6875rem',  // ~11px
+      input:    '0.75rem',    // ~12px
+      hint:     '0.625rem',   // ~10px
+      buttonSm: '0.6875rem',  // ~11px
+      button:   '0.8125rem',  // ~13px
       /** Collapsed Buy/Sell bar */
-      bar:      12,
+      bar:      '0.75rem',    // ~12px
     },
   },
 } as const;

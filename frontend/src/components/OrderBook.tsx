@@ -29,7 +29,7 @@ const BidRow = memo(function BidRow({
 
   return (
     <div
-      className={`relative flex items-center justify-between gap-2 px-2.5 min-h-[22px] py-0.5 ${fc}`}
+      className={`relative flex items-center justify-between gap-2 px-2.5 min-h-[1.375rem] py-0.5 ${fc}`}
     >
       <span
         className="absolute inset-y-0 right-0 rounded-sm"
@@ -40,13 +40,13 @@ const BidRow = memo(function BidRow({
         }}
       />
       <span
-        className="relative z-[1] text-[11px] font-mono tabular-nums min-w-[3.5rem]"
+        className="relative z-[1] text-[0.6875rem] font-mono tabular-nums min-w-[3.5rem]"
         style={{ color: theme.text.muted }}
       >
         {qty.toLocaleString()}
       </span>
       <span
-        className="relative z-[1] text-[11px] font-mono tabular-nums font-semibold text-right min-w-[4.25rem]"
+        className="relative z-[1] text-[0.6875rem] font-mono tabular-nums font-semibold text-right min-w-[4.25rem]"
         style={{ color }}
       >
         {price.toFixed(2)}
@@ -72,7 +72,7 @@ const AskRow = memo(function AskRow({
 
   return (
     <div
-      className={`relative flex items-center justify-between gap-2 px-2.5 min-h-[22px] py-0.5 ${fc}`}
+      className={`relative flex items-center justify-between gap-2 px-2.5 min-h-[1.375rem] py-0.5 ${fc}`}
     >
       <span
         className="absolute inset-y-0 left-0 rounded-sm"
@@ -83,13 +83,13 @@ const AskRow = memo(function AskRow({
         }}
       />
       <span
-        className="relative z-[1] text-[11px] font-mono tabular-nums font-semibold min-w-[4.25rem]"
+        className="relative z-[1] text-[0.6875rem] font-mono tabular-nums font-semibold min-w-[4.25rem]"
         style={{ color }}
       >
         {price.toFixed(2)}
       </span>
       <span
-        className="relative z-[1] text-[11px] font-mono tabular-nums text-right min-w-[3.5rem]"
+        className="relative z-[1] text-[0.6875rem] font-mono tabular-nums text-right min-w-[3.5rem]"
         style={{ color: theme.text.muted }}
       >
         {qty.toLocaleString()}
@@ -139,11 +139,11 @@ function OrderBookInner() {
                   className="w-1.5 h-1.5 rounded-full shrink-0"
                   style={{ backgroundColor: theme.trade.bid }}
                 />
-                <span className="text-[10px] font-semibold font-mono uppercase tracking-wider" style={{ color: theme.trade.bid }}>
+                <span className="text-[0.625rem] font-semibold font-mono uppercase tracking-wider" style={{ color: theme.trade.bid }}>
                   Bids
                 </span>
               </div>
-              <div className="flex justify-between text-[9px] font-mono tracking-wide" style={{ color: theme.text.muted }}>
+              <div className="flex justify-between text-[0.5625rem] font-mono tracking-wide" style={{ color: theme.text.muted }}>
                 <span>Size</span>
                 <span>Price</span>
               </div>
@@ -154,11 +154,11 @@ function OrderBookInner() {
                   className="w-1.5 h-1.5 rounded-full shrink-0"
                   style={{ backgroundColor: theme.trade.ask }}
                 />
-                <span className="text-[10px] font-semibold font-mono uppercase tracking-wider" style={{ color: theme.trade.ask }}>
+                <span className="text-[0.625rem] font-semibold font-mono uppercase tracking-wider" style={{ color: theme.trade.ask }}>
                   Asks
                 </span>
               </div>
-              <div className="flex justify-between text-[9px] font-mono tracking-wide" style={{ color: theme.text.muted }}>
+              <div className="flex justify-between text-[0.5625rem] font-mono tracking-wide" style={{ color: theme.text.muted }}>
                 <span>Price</span>
                 <span>Size</span>
               </div>
@@ -166,8 +166,8 @@ function OrderBookInner() {
           </div>
 
           {noData ? (
-            <div className="flex min-h-[80px] items-center justify-center px-4">
-              <p className="text-center text-[11px] font-mono leading-relaxed" style={{ color: theme.text.muted }}>
+            <div className="flex min-h-20 items-center justify-center px-4">
+              <p className="text-center text-[0.6875rem] font-mono leading-relaxed" style={{ color: theme.text.muted }}>
                 Waiting for depth…
               </p>
             </div>

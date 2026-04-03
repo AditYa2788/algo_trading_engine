@@ -63,13 +63,13 @@ function PortfolioWidgetInner() {
         style={{ borderColor: theme.border }}
       >
         <span
-          className="font-mono text-[11px] font-semibold uppercase tracking-wider sm:text-xs"
+          className="font-mono text-[0.6875rem] font-semibold uppercase tracking-wider sm:text-xs"
           style={{ color: theme.text.secondary }}
         >
           Portfolio
         </span>
         {hasMark && markPrice !== undefined && (
-          <span className="font-mono text-[10px] sm:text-xs" style={{ color: theme.text.muted }}>
+          <span className="font-mono text-[0.625rem] sm:text-xs" style={{ color: theme.text.muted }}>
             Mark ${fmt(markPrice)}
           </span>
         )}
@@ -82,11 +82,11 @@ function PortfolioWidgetInner() {
             className="flex min-w-0 items-center justify-between gap-2 border-b px-2 py-1 sm:px-3"
             style={{ borderColor: theme.border }}
           >
-            <span className="shrink-0 font-mono text-[10px] sm:text-xs" style={{ color: theme.text.muted }}>
+            <span className="shrink-0 font-mono text-[0.625rem] sm:text-xs" style={{ color: theme.text.muted }}>
               {r.label}
             </span>
             <span
-              className="truncate font-mono text-[10px] font-semibold tabular-nums sm:text-xs"
+              className="truncate font-mono text-[0.625rem] font-semibold tabular-nums sm:text-xs"
               style={{ color: r.color }}
             >
               {r.value}

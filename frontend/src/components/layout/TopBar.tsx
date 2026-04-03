@@ -101,7 +101,7 @@ export function TopBar() {
           <div className="flex items-center gap-1.5 shrink-0">
             <StatusDot status={status} />
             <span
-              className="text-[10px] sm:text-xs font-mono whitespace-nowrap tabular-nums"
+              className="text-[0.625rem] sm:text-xs font-mono whitespace-nowrap tabular-nums"
               style={{ color: STATUS_COLOR[status] }}
             >
               {STATUS_LABEL[status]}
@@ -109,7 +109,7 @@ export function TopBar() {
           </div>
           {testMode && (
             <span
-              className="text-[10px] font-mono px-1.5 py-0.5 rounded border animate-pulse"
+              className="text-[0.625rem] font-mono px-1.5 py-0.5 rounded border animate-pulse"
               style={{
                 color:           theme.status.connecting,
                 borderColor:     theme.status.connecting,
@@ -122,14 +122,14 @@ export function TopBar() {
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 min-w-0 flex-1 px-1">
-          <span className="text-[10px] sm:text-xs font-mono font-semibold tabular-nums truncate" style={{ color: theme.text.secondary }}>
+          <span className="text-[0.625rem] sm:text-xs font-mono font-semibold tabular-nums truncate" style={{ color: theme.text.secondary }}>
             {symbol}/USD
           </span>
-          <span className="text-[10px] sm:text-xs font-mono tabular-nums truncate max-w-[9rem] sm:max-w-none" style={{ color: theme.text.primary }}>
+          <span className="text-[0.625rem] sm:text-xs font-mono tabular-nums truncate max-w-[9rem] sm:max-w-none" style={{ color: theme.text.primary }}>
             Last {lastTrade ? `$${lastTrade.price.toFixed(2)}` : '—'}
           </span>
           {spreadPct !== null && (
-            <span className="text-[10px] font-mono tabular-nums hidden sm:inline" style={{ color: theme.text.muted }}>
+            <span className="text-[0.625rem] font-mono tabular-nums hidden sm:inline" style={{ color: theme.text.muted }}>
               spr {spreadPct}%
             </span>
           )}
@@ -137,7 +137,7 @@ export function TopBar() {
 
         <div className="flex items-center gap-2 shrink-0">
           {error && status !== 'connected' && (
-            <span className="text-[10px] truncate max-w-28 hidden lg:inline font-ui" style={{ color: theme.status.connecting }}>
+            <span className="text-[0.625rem] truncate max-w-28 hidden lg:inline font-ui" style={{ color: theme.status.connecting }}>
               {error}
             </span>
           )}

@@ -33,7 +33,7 @@ function DesktopTerminalGrid() {
       >
         {/* Top-left: main chart */}
         <div
-          className="flex min-h-[200px] flex-col overflow-hidden rounded-lg border xl:col-start-1 xl:row-start-1 xl:min-h-0"
+          className="flex min-h-[12.5rem] flex-col overflow-hidden rounded-lg border xl:col-start-1 xl:row-start-1 xl:min-h-0"
           style={{ borderColor: theme.border }}
         >
           <CandlestickChart />
@@ -41,7 +41,7 @@ function DesktopTerminalGrid() {
 
         {/* Top-right: book = fixed chart + 10 levels (shrink-0); tape fills remaining height. */}
         <div
-          className="flex min-h-[240px] min-w-0 flex-col gap-2 xl:col-start-2 xl:row-start-1 xl:h-full xl:min-h-0"
+          className="flex min-h-[15rem] min-w-0 flex-col gap-2 xl:col-start-2 xl:row-start-1 xl:h-full xl:min-h-0"
         >
           <div
             className="flex shrink-0 flex-col overflow-hidden rounded-lg border"
@@ -60,7 +60,7 @@ function DesktopTerminalGrid() {
         {/* Bottom row: portfolio | open orders | narrower place-order column */}
         <div className="grid min-h-0 grid-cols-1 gap-2 min-[520px]:grid-cols-3 xl:col-span-2 xl:row-start-2 xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(275px,320px)]">
           <div
-            className="min-h-[120px] overflow-hidden rounded-lg border xl:min-h-0"
+            className="min-h-[7.5rem] overflow-hidden rounded-lg border xl:min-h-0"
             style={{ borderColor: theme.border }}
           >
             <PortfolioWidget />
@@ -69,7 +69,7 @@ function DesktopTerminalGrid() {
             <OpenOrdersList />
           </div>
           <div
-            className="min-h-[124px] overflow-hidden rounded-lg border xl:min-h-0 xl:max-h-[320px] xl:overflow-y-auto"
+            className="min-h-[7.75rem] overflow-hidden rounded-lg border xl:min-h-0 xl:max-h-80 xl:overflow-y-auto"
             style={{ borderColor: theme.border }}
           >
             <OrderEntryForm />
@@ -91,7 +91,7 @@ function MobileTerminalGrid() {
       {overlay && <DisconnectOverlay />}
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2">
         <div
-          className="flex min-h-[200px] shrink-0 flex-col overflow-hidden rounded-lg border"
+          className="flex min-h-[12.5rem] shrink-0 flex-col overflow-hidden rounded-lg border"
           style={{
             borderColor: theme.border,
             height:      'min(46dvh, calc(100dvh - 14rem))',
@@ -106,7 +106,7 @@ function MobileTerminalGrid() {
         </div>
 
         <div
-          className="flex max-h-[min(72dvh,520px)] shrink-0 flex-col overflow-hidden rounded-lg border"
+          className="flex max-h-[min(72dvh,32.5rem)] shrink-0 flex-col overflow-hidden rounded-lg border"
           style={{ borderColor: theme.border }}
         >
           <OrderEntryForm />

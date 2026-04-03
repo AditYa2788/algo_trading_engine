@@ -65,7 +65,7 @@ function MobileTradingPanelsInner() {
               type="button"
               role="tab"
               aria-selected={on}
-              className="min-w-0 flex-1 px-1 py-2 text-[11px] font-mono font-semibold uppercase tracking-wide transition-colors sm:py-2.5 sm:text-xs"
+              className="min-w-0 flex-1 px-1 py-2 text-[0.6875rem] font-mono font-semibold uppercase tracking-wide transition-colors sm:py-2.5 sm:text-xs"
               style={{
                 color:           on ? theme.accent : theme.text.muted,
                 borderBottom:    on ? `2px solid ${theme.accent}` : '2px solid transparent',

@@ -28,7 +28,7 @@ function statusBadgeLabel(status: OrderStatus): string {
 function StatusBadge({ status }: { status: OrderStatus }) {
   return (
     <span
-      className="text-[10px] font-mono px-1 py-px rounded whitespace-nowrap"
+      className="text-[0.625rem] font-mono px-1 py-px rounded whitespace-nowrap"
       style={{
         color:           STATUS_COLOR[status],
         backgroundColor: STATUS_COLOR[status] + '18',
@@ -53,7 +53,7 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
 
   return (
     <div
-      className="grid items-center gap-x-2 border-b px-2 py-1.5 font-mono text-[10px] tabular-nums sm:gap-x-2.5 sm:text-[11px]"
+      className="grid items-center gap-x-2 border-b px-2 py-1.5 font-mono text-[0.625rem] tabular-nums sm:gap-x-2.5 sm:text-[0.6875rem]"
       style={{ borderColor: theme.border, ...OPEN_ORDERS_GRID }}
     >
       <span className="min-w-0 truncate" style={{ color: theme.text.muted }} title={time}>
@@ -76,7 +76,7 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
           <button
             type="button"
             onClick={() => onCancel(order.order_id)}
-            className="text-[10px] font-mono px-1 py-px rounded transition-colors"
+            className="text-[0.625rem] font-mono px-1 py-px rounded transition-colors"
             style={{
               color:           theme.status.disconnected,
               backgroundColor: theme.status.disconnected + '15',
@@ -95,7 +95,7 @@ function OrderRow({ order, onCancel }: { order: MyOrder; onCancel: (id: string) 
 function OrderHeaders() {
   return (
     <div
-      className="grid shrink-0 items-center gap-x-2 border-b px-2 py-1 font-mono text-[9px] tabular-nums sm:gap-x-2.5 sm:text-[10px]"
+      className="grid shrink-0 items-center gap-x-2 border-b px-2 py-1 font-mono text-[0.5625rem] tabular-nums sm:gap-x-2.5 sm:text-[0.625rem]"
       style={{ borderColor: theme.border, color: theme.text.muted, ...OPEN_ORDERS_GRID }}
     >
       <span className="min-w-0">Time</span>
@@ -122,19 +122,19 @@ function OpenOrdersListInner() {
         style={{ borderColor: theme.border }}
       >
         <span
-          className="font-mono text-[11px] font-semibold uppercase tracking-wider font-ui sm:text-xs"
+          className="font-mono text-[0.6875rem] font-semibold uppercase tracking-wider font-ui sm:text-xs"
           style={{ color: theme.text.secondary }}
         >
           My orders
         </span>
-        <span className="font-mono text-[10px] tabular-nums sm:text-xs" style={{ color: theme.text.muted }}>
+        <span className="font-mono text-[0.625rem] tabular-nums sm:text-xs" style={{ color: theme.text.muted }}>
           {orders.length}
         </span>
       </div>
       <OrderHeaders />
       <div className="flex-1 min-h-0 overflow-y-auto">
         {orders.length === 0 ? (
-          <div className="flex items-center justify-center h-full min-h-[80px]">
+          <div className="flex items-center justify-center h-full min-h-20">
             <span className="text-xs font-mono" style={{ color: theme.text.muted }}>
               No orders yet
             </span>

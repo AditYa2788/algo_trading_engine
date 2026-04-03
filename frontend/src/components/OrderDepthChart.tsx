@@ -31,8 +31,8 @@ export const OrderDepthChart = memo(function OrderDepthChart({
 
   // fillHeight: SVG must stay in flex flow — absolute-only children collapse height in nested flex.
   const svgClass = fillHeight
-    ? 'block min-h-[72px] w-full min-w-0 flex-1'
-    : 'block h-[72px] w-full';
+    ? 'block min-h-[4.5rem] w-full min-w-0 flex-1'
+    : 'block h-[4.5rem] w-full';
 
   const depthSvg = (
     <svg
@@ -91,12 +91,12 @@ export const OrderDepthChart = memo(function OrderDepthChart({
 
   return (
     <div
-      className={`border-b py-2 ${fillHeight ? 'flex min-h-[72px] flex-1 flex-col overflow-hidden' : 'shrink-0'} ${className ?? ''}`}
+      className={`border-b py-2 ${fillHeight ? 'flex min-h-[4.5rem] flex-1 flex-col overflow-hidden' : 'shrink-0'} ${className ?? ''}`}
       style={{ borderColor: theme.border, backgroundColor: theme.bg.secondary }}
     >
       <div className="mb-1.5 flex shrink-0 items-center justify-center px-3">
         <span
-          className="text-[10px] font-mono font-semibold uppercase tracking-wider"
+          className="text-[0.625rem] font-mono font-semibold uppercase tracking-wider"
           style={{ color: theme.text.secondary }}
         >
           Market depth
@@ -104,15 +104,15 @@ export const OrderDepthChart = memo(function OrderDepthChart({
       </div>
       {empty ? (
         <div
-          className={`flex w-full items-center justify-center ${fillHeight ? 'min-h-[72px] flex-1' : 'h-[72px]'}`}
+          className={`flex w-full items-center justify-center ${fillHeight ? 'min-h-[4.5rem] flex-1' : 'h-[4.5rem]'}`}
           style={{ backgroundColor: theme.bg.secondary }}
         >
-          <span className="font-mono text-[10px]" style={{ color: theme.text.muted }}>
+          <span className="font-mono text-[0.625rem]" style={{ color: theme.text.muted }}>
             No depth
           </span>
         </div>
       ) : fillHeight ? (
-        <div className="flex min-h-[72px] min-w-0 flex-1 flex-col">
+        <div className="flex min-h-[4.5rem] min-w-0 flex-1 flex-col">
           {depthSvg}
         </div>
       ) : (

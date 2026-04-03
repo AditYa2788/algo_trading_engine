@@ -20,10 +20,10 @@ export function LoginPage() {
     backgroundColor: theme.bg.primary,
     border:          `1px solid ${theme.border}`,
     color:           theme.text.primary,
-    borderRadius:    6,
-    padding:         '10px 14px',
+    borderRadius:    '0.375rem',
+    padding:         '0.625rem 0.875rem',
     fontFamily:      "'JetBrains Mono', monospace",
-    fontSize:        13,
+    fontSize:        '0.8125rem',
     width:           '100%',
     outline:         'none',
   };
@@ -35,7 +35,7 @@ export function LoginPage() {
     >
       <form
         onSubmit={handleSubmit}
-        className="flex flex-col gap-4 p-6 sm:p-8 rounded-xl border w-full max-w-[360px] mx-4"
+        className="flex flex-col gap-4 p-6 sm:p-8 rounded-xl border w-full max-w-[22.5rem] mx-4"
         style={{
           backgroundColor: theme.bg.secondary,
           borderColor:     theme.border,

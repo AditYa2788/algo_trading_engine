@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+/**
+ * Trading UI font-size scale — Tailwind v4 custom utilities.
+ *
+ * These MUST stay in sync with `theme.ts → font.size`.
+ * They produce utility classes:  text-ui-2xs  text-ui-xs  text-ui-hint
+ *                                text-ui-label  text-ui-base  text-ui-sm
+ *
+ * Usage in JSX: `text-ui-hint sm:text-xs`
+ * Responsive breakpoints (sm:, md:, lg:) work normally on all utilities.
+ */
+@theme {
+  --text-ui-2xs:   0.5rem;     /* ~8px  — decorative glyphs   */
+  --text-ui-xs:    0.5625rem;  /* ~9px  — column headers       */
+  --text-ui-hint:  0.625rem;   /* ~10px — muted hints          */
+  --text-ui-label: 0.6875rem;  /* ~11px — row text, labels     */
+  --text-ui-base:  0.75rem;    /* 12px  — standard UI text     */
+  --text-ui-sm:    0.8125rem;  /* ~13px — primary buttons      */
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-family-ui, 'Inter', system-ui, sans-serif);
+}
+
+.font-ui {
+  font-family: var(--font-family-ui, 'Inter', system-ui, sans-serif);
+}
+
+@media (min-width: 1024px) {
+  body {
+    overflow: hidden;
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/*
+ * Order-book flash animations.
+ * Colors reference CSS vars set by `applyThemeCSSVars()` in main.tsx,
+ * with hard-coded fallbacks matching theme.ts trade.bid / trade.ask.
+ * `color-mix(in srgb, color N%, transparent)` is the modern way to
+ * apply opacity without rgba() duplication.
+ */
+@keyframes ob-flash-bid-up {
+  from {
+    background-color: color-mix(in srgb, var(--color-bid, #0ecb81) 32%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes ob-flash-bid-down {
+  from {
+    background-color: color-mix(in srgb, var(--color-ask, #f6465d) 22%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes ob-flash-ask-up {
+  from {
+    background-color: color-mix(in srgb, var(--color-ask, #f6465d) 32%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes ob-flash-ask-down {
+  from {
+    background-color: color-mix(in srgb, var(--color-bid, #0ecb81) 20%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+.ob-flash-bid-up {
+  animation: ob-flash-bid-up 0.38s ease-out;
+}
+
+.ob-flash-bid-down {
+  animation: ob-flash-bid-down 0.38s ease-out;
+}
+
+.ob-flash-ask-up {
+  animation: ob-flash-ask-up 0.38s ease-out;
+}
+
+.ob-flash-ask-down {
+  animation: ob-flash-ask-down 0.38s ease-out;
+}
+
+/* Horizontal panel carousel (mobile) */
+.scrollbar-hide {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+
+/* Remove increment/decrement controls on number inputs */
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}

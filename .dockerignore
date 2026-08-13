@@ -1,0 +1,5 @@
+# Dev env overrides must not enter the Caddy/frontend image — Vite merges
+# .env.local after .env, which would bake localhost:8080 into the prod bundle.
+frontend/.env.local
+frontend/.env.development.local
+frontend/.env.production.local

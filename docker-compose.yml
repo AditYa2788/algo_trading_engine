@@ -1,0 +1,275 @@
+networks:
+  public_net:   # Accessible via Caddy
+  internal_net: # Backend microservices and DB communication only
+
+services:
+  # ── 1. EDGE PROXY & FRONTEND SERVER ─────────────────────────────────────────
+  caddy:
+    build:
+      context: .
+      dockerfile: Dockerfile.caddy
+      args:
+        - FRONTEND_ENV=${FRONTEND_ENV:-prod}
+    container_name: nextbull_caddy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - CADDY_HOST
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - public_net
+      - internal_net
+    depends_on:
+      - gateway
+      - broadcaster
+      - grafana
+    restart: unless-stopped
+
+  # ── 2. DATA LAYER ───────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: nextbull_redis
+    # Intercept boot: chown the socket dir to the 'redis' user, then launch the official server
+    user: "0:0" # chown requires root; docker-entrypoint then drops to `redis` for redis-server
+    command: /bin/sh -c "chown redis:redis /var/run/redis && exec docker-entrypoint.sh redis-server --appendonly yes --loglevel warning --unixsocket /var/run/redis/redis.sock --unixsocketperm 777"
+    expose:
+      - "6379" # Only exposed to internal_net
+    volumes:
+      - redis_data:/data
+      - redis_socket:/var/run/redis
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # ── 3. BACKEND MICROSERVICES ────────────────────────────────────────────────
+  engine:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_engine
+    command: python matching_engine.py
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
+    networks:
+      - internal_net
+    depends_on:
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '0.80' # CPU priority for the matching engine
+    restart: unless-stopped
+
+  generator:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_generator
+    command: python market_generator.py
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
+    networks:
+      - internal_net
+    depends_on:
+      redis:
+        condition: service_healthy
+      engine:
+        condition: service_started
+    restart: unless-stopped
+
+  gateway:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_gateway
+    command: uvicorn api_gateway:app --host 0.0.0.0 --port 8080
+    expose:
+      - "8080"
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
+    networks:
+      - public_net
+      - internal_net
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  portfolio:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_portfolio
+    command: python portfolio_service.py
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
+    networks:
+      - internal_net
+    depends_on:
+      redis:
+        condition: service_healthy
+      engine:
+        condition: service_started
+    restart: unless-stopped
+
+  candle_builder:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_candle_builder
+    command: python candle_builder.py
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
+    networks:
+      - internal_net
+    depends_on:
+      redis:
+        condition: service_healthy
+      engine:
+        condition: service_started
+    restart: unless-stopped
+
+  broadcaster:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nextbull_broadcaster
+    command: uvicorn websocket_server:app --host 0.0.0.0 --port 8000
+    expose:
+      - "8000"
+    env_file:
+      - ${BACKEND_ENV_FILE:-./backend/.env.prod}
+    volumes:
+      - redis_socket:/var/run/redis
+    networks:
+      - public_net
+      - internal_net
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── 4. OBSERVABILITY STACK ──────────────────────────────────────────────────
+  # ── 4a. LOG AGGREGATION (Loki + Promtail) ───────────────────────────────────
+  loki:
+    image: grafana/loki:latest
+    container_name: nextbull_loki
+    user: root   # named volume is root-owned; loki uid 10001 can't mkdir otherwise
+    command: -config.file=/etc/loki/loki-config.yaml
+    volumes:
+      - ./loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki_data:/loki
+    networks:
+      - internal_net
+    expose:
+      - "3100"
+    restart: unless-stopped
+
+  promtail:
+    image: grafana/promtail:latest
+    container_name: nextbull_promtail
+    command: -config.file=/etc/promtail/promtail-config.yaml
+    volumes:
+      - ./promtail/promtail-config.yaml:/etc/promtail/promtail-config.yaml:ro
+      # Docker socket — lets Promtail discover containers and read their logs.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Positions file — survives restarts so logs aren't re-ingested from scratch.
+      - promtail_positions:/run/promtail
+    networks:
+      - internal_net
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+
+  redis_exporter:
+    image: oliver006/redis_exporter:alpine
+    container_name: nextbull_redis_exporter
+    environment:
+      - REDIS_ADDR=redis://redis:6379
+    networks:
+      - internal_net
+    expose:
+      - "9121"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: nextbull_prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+    networks:
+      - internal_net
+    expose:
+      - "9090"
+    depends_on:
+      - redis_exporter
+      - pushgateway
+      - gateway
+      - broadcaster
+    restart: unless-stopped
+
+  pushgateway:
+    image: prom/pushgateway:latest
+    container_name: nextbull_pushgateway
+    networks:
+      - internal_net
+    expose:
+      - "9091"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    container_name: nextbull_grafana
+    networks:
+      - public_net
+      - internal_net
+    expose:
+      - "3000"
+    environment:
+      # Public URL Grafana uses for redirects (trailing slash recommended for subpath).
+      - GF_SERVER_ROOT_URL=http://localhost/grafana/
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
+      # Listen on IPv4 — default [::]:3000 can break Docker IPv4-only clients → Caddy 502.
+      - GF_SERVER_HTTP_ADDR=0.0.0.0
+      # Land on our provisioned dashboard instead of Grafana's generic Home (subpath-aware route).
+      - GF_USERS_HOME_PAGE=/d/synthetic-bull-overview
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  redis_data:
+  redis_socket:
+  grafana_data:
+  caddy_data:
+  caddy_config:
+  loki_data:
+  promtail_positions:

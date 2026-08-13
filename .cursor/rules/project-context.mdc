@@ -1,0 +1,85 @@
+---
+description: Core architecture and critical implementation constraints for Project Synthetic-Bull
+alwaysApply: true
+---
+
+# Project Synthetic-Bull — Agent Context
+
+Six Python microservices communicate through Redis. A React/Zustand frontend renders the live
+terminal. Full docs in `AGENTS.md`, `backend/README.md`, `frontend/README.md`.
+
+**Env (tracked):** repo **`.env`** (Compose: `BACKEND_ENV_FILE`, `FRONTEND_ENV`, optional `CADDY_HOST`);
+**`backend/.env.prod`**, **`frontend/.env.prod`**. Gitignored overrides: **`backend/.env`**, **`frontend/.env`**.
+
+## Architecture
+
+```
+Generator + Gateway → Redis List (incoming_orders) → Matching Engine
+                                                            │
+                                          Redis Pub/Sub (market_updates)
+                              ┌─────────────────────────────┼─────────────────────────────┐
+                              ▼                             ▼                             ▼
+                       Portfolio Service            Candle Builder (OHLCV ZSETs)    WS Broadcaster (:8000)
+                              │                             │                             │
+                              └─────────────────────────────┴─────────────────────────────┘
+                                                                        │
+                                         Caddy :80 → SPA + /api /auth /ws + /grafana
+                                         Gateway: GET /api/history ← history:ohlcv:*
+```
+(Local dev: Vite `:5173` with direct `8080`/`8000`, or Docker dev compose: Caddy `:80` → Vite HMR + same-origin `/api` `/ws`.)
+
+## Critical Constraints
+
+### Backend Python
+- Do NOT use `X | Y` union syntax in annotations — must support Python 3.9. Use `Optional[X]`
+  or no annotation.
+- Matching engine is single-threaded by design — do not add threads or asyncio to it.
+- Broadcaster uses `pubsub.get_message(timeout=1.0)` polling, NOT `async for pubsub.listen()`
+  (causes RuntimeError in redis.asyncio).
+- Engine **DEPTH** broadcasts are **throttled** (`DEPTH_THROTTLE_S`, default ~10/sec) — not one message per match.
+
+### Frontend Zustand
+- `pendingFilledIds` and `userOrderIds` in `orderStore.ts` are module-level Sets, NOT state.
+  Never move them into Zustand state — synthetic fills fire ~80/sec and would cause constant
+  re-renders.
+- Each component must subscribe with narrow selectors: `useStore(s => s.field)` not `useStore()`.
+- `CandlestickChart.tsx` uses `useOhlcvHistory` (GET `/api/history` + WS buffer + pan-left prepend)
+  and `useCandleAggregator` (live `lastTrade`). Do not break REST/bar-time dedup on prepend or
+  `setData`/`update` ordering (see `frontend/README.md`).
+- `App.tsx` calls `marketStore.connect()` once on mount with `[]` effect deps — do not tie `connect`
+  to selector deps (reconnect storms).
+
+### Redis Keys
+- `incoming_orders` — List, RPUSH by producers, BLPOP by engine
+- `market_updates` — Pub/Sub channel, PUBLISH by engine+portfolio_service, SUBSCRIBE by broadcaster+portfolio_service+candle_builder
+- `history:ohlcv:*` — Sorted sets, ZADD by candle_builder, read by GET `/api/history` (gateway)
+- `trade_history` — List capped at 2000, LPUSH+LTRIM by engine, LRANGE by broadcaster on connect
+- `portfolio:{user_id}` — Hash (cash, position, avg_cost, realized_pnl, held)
+- `order_hold:{order_id}` — String JSON (user_id, amount), TTL 24h, set by gateway when hold > 0, released by portfolio_service
+- `order:{order_id}` — String JSON (full order record), TTL 24h, set by gateway, status updated by portfolio_service
+- `user_orders:{user_id}` — List of order_ids (capped 100), LPUSH by gateway, LRANGE for GET /api/orders
+
+### Authentication & Portfolio
+- JWT access token (15 min, JS memory) + refresh token (7 day, httpOnly cookie path=/auth)
+- `authStore.init()` on App mount tries `refresh()` — silent session restore on page reload
+- **HOLD_SCRIPT** (gateway): BUY notional + SELL short-margin before queue; `order_hold` + `held` when amount > 0
+- Portfolio service processes TRADE (cash/position), FILLED/CANCELED (hold release)
+
+### WebSocket Events
+`HISTORY` | `TRADE` | `DEPTH` | `FILLED` | `CANCELED` | `PORTFOLIO` — all carry `{ "event": "<TYPE>", ...fields }`
+
+## Key Files
+- **`.env`**, **`backend/.env.prod`**, **`frontend/.env.prod`** — tracked Compose/build defaults (`Readme.md`)
+- `frontend/src/utils/envEndpoints.ts` — production same-origin API/WS vs dev localhost
+- `grafana/` — provisioned Prometheus datasource + Synthetic Bull dashboard
+- `backend/matching_engine.py` — LOB, STP, throttled `broadcast_depth`, `_publish_filled`, `execute_trade`
+- `backend/candle_builder.py` — TRADE → `history:ohlcv:{resolution}` ZSETs
+- `backend/api_gateway.py` — JWT auth, HOLD_SCRIPT, orders, `GET /api/history`
+- `backend/portfolio_service.py` — TRADE/FILLED/CANCELED processing, hold release
+- `backend/websocket_server.py` — `ConnectionManager`, `broadcast()` with asyncio.gather
+- `frontend/src/store/authStore.ts` — JWT login/refresh/init, axios interceptors
+- `frontend/src/store/portfolioStore.ts` — cash/held/position sync, cross-store subs
+- `frontend/src/store/marketStore.ts` — WS lifecycle, all market data slices
+- `frontend/src/store/orderStore.ts` — orders, race condition fix, FILLED/CANCELED sync
+- `frontend/src/components/CandlestickChart.tsx` — `useOhlcvHistory`, `useCandleAggregator`, pan-left fetch
+- `frontend/src/types/market.ts` — all WS event types

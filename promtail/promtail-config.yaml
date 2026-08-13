@@ -1,0 +1,84 @@
+# Promtail — Docker daemon log collector.
+#
+# Discovery:  reads running containers via the Docker socket.
+# Labels set: container (Docker name), logstream (stdout/stderr)
+# Pipeline:   parses our Python services' JSON log lines and promotes
+#             `service` and `level` to Loki stream labels; non-JSON lines
+#             (redis, caddy, etc.) pass through with just the container label.
+#
+# The positions file is stored on a named Docker volume so Promtail does NOT
+# re-ingest logs from the beginning after a container restart.
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+  log_level: warn
+
+positions:
+  filename: /run/promtail/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+    # Retry up to 10 times with back-off before dropping a batch.
+    backoff_config:
+      min_period:  500ms
+      max_period:  5m
+      max_retries: 10
+    # Batch log lines to reduce push RPCs.
+    batchwait:   1s
+    batchsize:   1048576  # 1 MiB
+
+scrape_configs:
+  - job_name: docker
+
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 5s
+        # Only tail containers that are actually running.
+        filters:
+          - name: status
+            values: [running]
+
+    relabel_configs:
+      # Strip the leading "/" Docker adds to container names.
+      - source_labels: [__meta_docker_container_name]
+        regex:         "/(.*)"
+        target_label:  container
+
+      # Tag whether the line came from stdout or stderr.
+      - source_labels: [__meta_docker_container_log_stream]
+        target_label:  logstream
+
+      # Drop Promtail's own logs to avoid a feedback loop.
+      - source_labels: [container]
+        regex:         "nextbull_promtail"
+        action:        drop
+
+    pipeline_stages:
+      # ── Stage 1: attempt to parse our Python services' JSON log lines ────────
+      # For lines that are NOT valid JSON (redis, caddy, uvicorn access logs),
+      # the json stage silently leaves the extracted map empty.
+      - json:
+          expressions:
+            _level:   level
+            _service: service
+            _msg:     message
+
+      # ── Stage 2: promote parsed fields to Loki stream labels ─────────────────
+      # Empty strings are ignored, so non-JSON lines get no extra labels.
+      - labels:
+          level:   _level
+          service: _service
+
+      # ── Stage 3: replace the raw JSON blob with just the human message ────────
+      # Only applied when we successfully extracted a message (i.e. JSON lines).
+      # Non-JSON lines keep their original text as the log body.
+      - match:
+          selector: '{service!=""}'
+          stages:
+            - output:
+                source: _msg
+
+      # ── Stage 4: drop empty lines ─────────────────────────────────────────────
+      - drop:
+          expression: "^\\s*$"

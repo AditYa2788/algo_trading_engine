@@ -1,0 +1,15 @@
+# Auto-loaded on Grafana startup — no manual datasource setup.
+# Distinct name so it is obvious vs any manually added "Prometheus" datasource.
+apiVersion: 1
+datasources:
+  - name: Prometheus (Synthetic Bull)
+    # UID bumped after rename: old volume had prometheus-sb; re-insert caused crash-loop / 502.
+    uid: nextbull-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true
+    jsonData:
+      timeInterval: 5s
+      httpMethod: POST

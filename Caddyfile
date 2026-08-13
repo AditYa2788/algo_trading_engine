@@ -1,0 +1,29 @@
+{$CADDY_HOST::80} {
+    # 1. Route API Gateway
+    handle /api/* {
+        reverse_proxy gateway:8080
+    }
+    
+    # 2. Route Auth
+    handle /auth/* {
+        reverse_proxy gateway:8080
+    }
+
+    # 3. Route WebSockets
+    handle /ws/* {
+        reverse_proxy broadcaster:8000
+    }
+
+    # 4. Route Grafana (/grafana and /grafana/... only; /grafanafoo would not match)
+    @grafana path_regexp ^/grafana($|/)
+    handle @grafana {
+        reverse_proxy grafana:3000
+    }
+
+    # 5. Catch-all for the React SPA
+    handle {
+        root * /srv/frontend
+        try_files {path} /index.html
+        file_server
+    }
+}

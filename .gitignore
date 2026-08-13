@@ -1,0 +1,11 @@
+venv
+comments
+
+__pycache__
+
+# Tracked templates: /.env, backend/.env.prod, frontend/.env.prod
+# Ignore ad-hoc overrides only:
+.env.local
+backend/.env
+frontend/.env
+*.rdb
